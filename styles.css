@@ -186,6 +186,7 @@ h1 span { color: #848d86; }
 .conference-filters[hidden] { display: none; }
 .tv-channel-filters > .filter-label, .conference-filters > .filter-label { margin: 0; }
 .tv-channel-dropdown, .conference-dropdown { position: relative; z-index: 2; }
+.tv-channel-dropdown[open] { z-index: 3; }
 .tv-channel-dropdown > summary, .conference-dropdown > summary { display: flex; min-height: 38px; align-items: center; justify-content: space-between; padding: 0 11px; border: 1px solid var(--line); border-radius: 8px; background: #151916; color: #d3dad4; font-size: 11px; cursor: pointer; list-style: none; }
 .tv-channel-dropdown > summary::-webkit-details-marker, .conference-dropdown > summary::-webkit-details-marker { display: none; }
 .tv-channel-dropdown > summary::after, .conference-dropdown > summary::after { content: "⌄"; color: var(--green); font-size: 16px; }
