@@ -27,13 +27,12 @@
               <button type="button" data-day="yesterday">Past</button>
               <button type="button" data-day="today" class="selected" aria-pressed="true">Today &amp; Future</button>
             </div>
-            <div class="today-view-switch" id="today-view-switch" role="group" aria-label="Filter games by TV coverage">
-              <button type="button" class="selected" data-today-view="all" aria-pressed="true">All</button>
-              <button type="button" data-today-view="tv" aria-pressed="false">TV</button>
-            </div>
             <div class="upcoming-view-switch" id="upcoming-view-switch" role="group" aria-label="Filter live games">
               <button type="button" class="selected" data-upcoming-view="all" aria-pressed="true">All</button>
               <button type="button" data-upcoming-view="upcoming" aria-pressed="false">Upcoming</button>
+            </div>
+            <div class="ranked-view-switch" id="ranked-view-switch" role="group" aria-label="Filter ranked games" hidden>
+              <button type="button" data-ranked-view="ranked" aria-pressed="false">Ranked only</button>
             </div>
             <button class="icon-button refresh-button" id="refresh-button" type="button" aria-label="Refresh scores">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"></path><path d="M5.6 9a7 7 0 0 1 11.6-2L20 12M4 12l2.8 5a7 7 0 0 0 11.6-2"></path></svg>
@@ -42,10 +41,13 @@
         </div>
 
         <section class="mobile-navigation-accordion" id="mobile-navigation-accordion" aria-label="Scoreboard navigation and filters" hidden>
-          <button class="mobile-navigation-accordion-toggle" id="mobile-navigation-accordion-toggle" type="button" aria-expanded="false" aria-controls="mobile-navigation-accordion-content">
-            <!-- <span class="accordion-chevron" aria-hidden="true">⌄</span> -->
+          <button class="mobile-navigation-backdrop" id="mobile-navigation-backdrop" type="button" aria-label="Close sports and filters" tabindex="-1" hidden></button>
+          <button class="mobile-navigation-accordion-toggle" id="mobile-navigation-accordion-toggle" type="button" aria-expanded="false" aria-controls="mobile-navigation-accordion-content" aria-label="Open sports and filters">
+            <span class="mobile-navigation-icon" aria-hidden="true"></span>
+            <span>Sports &amp; filters</span>
+            <span class="mobile-navigation-hint" aria-hidden="true">Browse</span>
           </button>
-          <div class="mobile-navigation-accordion-content" id="mobile-navigation-accordion-content" hidden></div>
+          <div class="mobile-navigation-accordion-content" id="mobile-navigation-accordion-content" aria-hidden="true" inert></div>
         </section>
 
         <nav class="tabs" aria-label="Sports">
@@ -59,6 +61,34 @@
           <button type="button" class="tab" data-tab="WNBA">WNBA</button>
           <button type="button" class="tab" data-tab="Golf">Golf</button>
         </nav>
+
+        <div class="tv-channel-filters" id="tv-channel-filters" role="group" aria-label="Filter games by TV channel" hidden>
+          <span class="filter-label">TV CHANNELS</span>
+          <details class="tv-channel-dropdown" id="tv-channel-dropdown">
+            <summary id="tv-channel-summary">All channels</summary>
+            <div class="tv-channel-options" id="tv-channel-options">
+              <label class="tv-channel-option">
+                <input type="checkbox" id="tv-channel-select-all">
+                <span>All channels</span>
+              </label>
+            </div>
+          </details>
+        </div>
+
+        <div class="conference-filters" id="conference-filters" role="group" aria-label="Filter games by conference" hidden>
+          <span class="filter-label">CONFERENCE</span>
+          <details class="conference-dropdown" id="conference-dropdown">
+            <summary id="conference-summary">All conferences</summary>
+            <div class="conference-options" id="conference-options">
+              <label class="tv-channel-option conference-select-all-option">
+                <input type="checkbox" id="conference-select-all" checked>
+                <span>All conferences, divisions, and teams</span>
+              </label>
+              <div id="conference-options-list"></div>
+              <p class="conference-status" id="conference-status" aria-live="polite"></p>
+            </div>
+          </details>
+        </div>
 
         <div class="my-team-filters" id="my-team-filters" role="group" aria-label="Filter My Teams by league" hidden>
           <span class="filter-label">MY LEAGUES</span>
@@ -80,10 +110,19 @@
           <button type="button" class="golf-tour-filter" data-golf-tour="lpga" aria-pressed="false">LPGA Tour</button>
         </div>
 
-        <section class="scoreboard" aria-live="polite">
-          <div class="section-heading">
-            <span class="game-count" id="game-count"></span>
+        <section class="navigation-calendar" id="navigation-calendar" aria-label="Game calendar">
+          <div class="navigation-calendar-heading">
+            <h3 id="calendar-month-label"></h3>
+            <div class="navigation-calendar-controls">
+              <button type="button" id="calendar-previous-month" aria-label="Previous month">‹</button>
+              <button type="button" id="calendar-next-month" aria-label="Next month">›</button>
+            </div>
           </div>
+          <div class="navigation-calendar-grid" id="calendar-grid" role="grid" aria-label="Games by day"></div>
+          <p class="navigation-calendar-status" id="calendar-status" aria-live="polite"></p>
+        </section>
+
+        <section class="scoreboard" aria-live="polite">
           <div id="score-list" class="score-list">
             <div class="loading-state"><span class="loader"></span><span>Checking the scoreboard…</span></div>
           </div>

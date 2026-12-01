@@ -1,5 +1,6 @@
 const API_ROOT = "https://site.api.espn.com/apis/site/v2/sports";
 const GOLF_CORE_API_ROOT = "https://sports.core.api.espn.com/v2/sports/golf/leagues";
+const CORE_API_ROOT = "https://sports.core.api.espn.com/v2/sports";
 const CENTRAL_TIME_ZONE = "America/Chicago";
 const SPORTS = {
   NCAAF: { path: "football/college-football", label: "College Football", periods: 4, periodLabel: "Q", periodMinutes: 15, overtimeMinutes: 15, teamId: "2294" },
@@ -46,6 +47,11 @@ const GOLF_TOURS = {
   lpga: { label: "LPGA Tour", apiLeague: "lpga" },
 };
 const scoreboardCache = new Map();
+const dailyScoreboardCache = new Map();
+const myTeamScheduleCache = new Map();
+const conferenceCatalogCache = new Map();
+let currentConferenceCatalogs = [];
+let renderedConferenceOptionsKey = "";
 const summaryCache = new Map();
 const spreadChartRanges = new Map();
 const basketballRosterCache = new Map();
@@ -100,38 +106,44 @@ const FOOTBALL_PLAYER_PROP_OPTIONS = {
   PK: [["FFGM", "FG Made"], ["FKPTS", "Kicking Pts"], ["FPATM", "PAT Made"], ["FFGYDS", "FG Yards"]],
 };
 let pickStorageError = "";
-const ALLOWED_TV_CHANNELS = new Set([
-  "abc",
-  "acc network",
-  "btn",
-  "cbs",
-  "cbssn",
-  "cw",
-  "espn",
-  "espn2",
-  "espnu",
-  "fox",
-  "fs1",
-  "trutv",
-  "nbc",
-  "sec network",
-  "tnt",
-  "usa net",
-  "prime video",
-]);
+const TV_CHANNELS = [
+  { key: "abc", label: "ABC" },
+  { key: "acc network", label: "ACC Network" },
+  { key: "btn", label: "Big Ten Network" },
+  { key: "cbs", label: "CBS" },
+  { key: "cbssn", label: "CBS Sports Network" },
+  { key: "cw", label: "The CW" },
+  { key: "espn", label: "ESPN" },
+  { key: "espn+", label: "ESPN+" },
+  { key: "espn2", label: "ESPN2" },
+  { key: "espnu", label: "ESPNU" },
+  { key: "fox", label: "FOX" },
+  { key: "fs1", label: "FS1" },
+  { key: "trutv", label: "truTV" },
+  { key: "nbc", label: "NBC" },
+  { key: "peacock", label: "Peacock" },
+  { key: "sec network", label: "SEC Network" },
+  { key: "tnt", label: "TNT" },
+  { key: "usa net", label: "USA Network" },
+  { key: "prime video", label: "Prime Video" },
+  { key: "youtube", label: "YouTube" },
+];
+const TV_CHANNEL_KEYS = new Set(TV_CHANNELS.map(({ key }) => key));
 const TV_CHANNEL_ALIASES = new Map([
   ["the cw", "cw"],
+  ["big ten network", "btn"],
   ["cbs sports network", "cbssn"],
+  ["espn plus", "espn+"],
   ["fox sports 1", "fs1"],
   ["fox sports one", "fs1"],
+  ["peacock tv", "peacock"],
   ["usa network", "usa net"],
   ["amazon prime video", "prime video"],
+  ["youtube tv", "youtube"],
 ]);
 
 const elements = {
   scoreList: document.querySelector("#score-list"),
-  gameCount: document.querySelector("#game-count"),
-  sectionHeading: document.querySelector(".section-heading"),
   sectionKicker: document.querySelector("#section-kicker"),
   sectionTitle: document.querySelector("#section-title"),
   dateLabel: document.querySelector("#date-label"),
@@ -140,41 +152,69 @@ const elements = {
   pullIndicatorLabel: document.querySelector("#pull-indicator-label"),
   myTeamFilters: document.querySelector("#my-team-filters"),
   golfTourFilters: document.querySelector("#golf-tour-filters"),
-  todayViewSwitch: document.querySelector("#today-view-switch"),
+  tvChannelFilters: document.querySelector("#tv-channel-filters"),
+  tvChannelSummary: document.querySelector("#tv-channel-summary"),
+  tvChannelOptions: document.querySelector("#tv-channel-options"),
+  tvChannelSelectAll: document.querySelector("#tv-channel-select-all"),
+  conferenceFilters: document.querySelector("#conference-filters"),
+  conferenceSummary: document.querySelector("#conference-summary"),
+  conferenceOptions: document.querySelector("#conference-options"),
+  conferenceOptionsList: document.querySelector("#conference-options-list"),
+  conferenceSelectAll: document.querySelector("#conference-select-all"),
+  conferenceStatus: document.querySelector("#conference-status"),
   upcomingViewSwitch: document.querySelector("#upcoming-view-switch"),
+  rankedViewSwitch: document.querySelector("#ranked-view-switch"),
+  calendarMonthLabel: document.querySelector("#calendar-month-label"),
+  calendarGrid: document.querySelector("#calendar-grid"),
+  calendarStatus: document.querySelector("#calendar-status"),
+  calendarPreviousMonth: document.querySelector("#calendar-previous-month"),
+  calendarNextMonth: document.querySelector("#calendar-next-month"),
 };
 
 function setupMobileNavigationAccordion() {
   const accordion = document.querySelector("#mobile-navigation-accordion");
   const content = document.querySelector("#mobile-navigation-accordion-content");
   const toggle = document.querySelector("#mobile-navigation-accordion-toggle");
-  const mobileQuery = window.matchMedia("(max-width: 620px)");
-  const movable = [".date-controls", ".tabs", "#my-team-filters", "#golf-tour-filters"].map((selector) => {
-    const node = document.querySelector(selector);
-    const placeholder = document.createComment(`accordion placeholder for ${selector}`);
-    node.before(placeholder);
-    return { node, placeholder };
-  });
+  const backdrop = document.querySelector("#mobile-navigation-backdrop");
+  [".tabs", "#my-team-filters", ".date-controls", "#tv-channel-filters", "#conference-filters", "#golf-tour-filters", "#navigation-calendar"]
+    .forEach((selector) => content.append(document.querySelector(selector)));
+  accordion.hidden = false;
+  content.hidden = false;
 
-  const syncLayout = () => {
-    if (mobileQuery.matches) {
-      movable.forEach(({ node }) => content.append(node));
-      accordion.hidden = false;
-    } else {
-      movable.forEach(({ node, placeholder }) => placeholder.replaceWith(node));
-      accordion.hidden = true;
-      content.hidden = true;
-      toggle.setAttribute("aria-expanded", "false");
-    }
+  const setExpanded = (expanded) => {
+    toggle.setAttribute("aria-expanded", String(expanded));
+    toggle.setAttribute("aria-label", `${expanded ? "Close" : "Open"} sports and filters`);
+    accordion.classList.toggle("is-open", expanded);
+    content.setAttribute("aria-hidden", String(!expanded));
+    content.inert = !expanded;
+    backdrop.hidden = !expanded;
+    document.body.classList.toggle("mobile-navigation-open", expanded);
   };
 
   toggle.addEventListener("click", () => {
     const expanded = toggle.getAttribute("aria-expanded") !== "true";
-    toggle.setAttribute("aria-expanded", String(expanded));
-    content.hidden = !expanded;
+    setExpanded(expanded);
   });
-  mobileQuery.addEventListener("change", syncLayout);
-  syncLayout();
+  document.querySelector(".tabs").addEventListener("click", (event) => {
+    if (!(event.target instanceof Element) || !event.target.closest(".tab")) return;
+    setExpanded(false);
+    toggle.focus();
+  });
+  document.querySelector("#calendar-grid").addEventListener("click", (event) => {
+    if (!(event.target instanceof Element) || !event.target.closest("[data-calendar-date]")) return;
+    setExpanded(false);
+    toggle.focus();
+  });
+  backdrop.addEventListener("click", () => {
+    setExpanded(false);
+    toggle.focus();
+  });
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && toggle.getAttribute("aria-expanded") === "true") {
+      setExpanded(false);
+      toggle.focus();
+    }
+  });
 }
 
 setupMobileNavigationAccordion();
@@ -182,14 +222,526 @@ setupMobileNavigationAccordion();
 const state = {
   tab: "My Teams",
   day: "today",
-  todayView: "all",
+  calendarDate: null,
+  calendarMonth: getCentralDate().slice(0, 6),
+  calendarLoadSequence: 0,
+  conferenceOptionsSequence: 0,
   upcomingView: "all",
+  rankedOnly: false,
+  tvChannels: new Set(TV_CHANNEL_KEYS),
+  excludedConferences: new Map(),
   myTeamsLeague: "All",
   golfTour: "pga",
   refreshSequence: 0,
   picks: loadSavedPicks(),
   pickStorageError,
 };
+
+function getConferenceSportKeys(tab = state.tab) {
+  if (tab === "All") return ALL_TABS;
+  return ALL_TABS.includes(tab) ? [tab] : [];
+}
+
+async function fetchConferenceData(url, description) {
+  const response = await fetch(url, { headers: { Accept: "application/json" } });
+  if (!response.ok) throw new Error(`${description} returned HTTP ${response.status}`);
+  return response.json();
+}
+
+function getTeamEntries(data) {
+  return (data.sports ?? []).flatMap((sport) => sport.leagues ?? [])
+    .flatMap((league) => league.teams ?? [])
+    .map((entry) => entry.team ?? entry)
+    .filter((team) => team.id);
+}
+
+function createConferenceCatalog(sportKey) {
+  return { sportKey, sections: [], nodes: new Map(), teamIds: new Set() };
+}
+
+function addConferenceNode(catalog, label, keyPart) {
+  const key = `${catalog.sportKey}:${keyPart}`;
+  const node = {
+    key,
+    label,
+    teamIds: new Set(),
+    children: [],
+  };
+  catalog.nodes.set(key, node);
+  return node;
+}
+
+function addConferenceTeams(catalog, parent, teams) {
+  for (const team of teams) {
+    const teamId = String(team.id ?? "");
+    if (!teamId) continue;
+    const node = addConferenceNode(catalog, team.displayName ?? team.name ?? "Team", `team:${teamId}`);
+    node.teamIds.add(teamId);
+    parent.children.push(node);
+    catalog.teamIds.add(teamId);
+  }
+}
+
+function updateConferenceNodeTeamIds(node) {
+  for (const child of node.children) {
+    updateConferenceNodeTeamIds(child);
+    child.teamIds.forEach((teamId) => node.teamIds.add(teamId));
+  }
+}
+
+function getGroupId(reference) {
+  return reference?.match(/\/groups\/(\d+)/)?.[1];
+}
+
+function getTeamId(reference) {
+  return reference?.match(/\/teams\/(\d+)/)?.[1];
+}
+
+async function fetchCoreGroupTeams(base, groupId, teamsById) {
+  const data = await fetchConferenceData(`${base}/${groupId}/teams?limit=1000`, "Conference team list");
+  return (data.items ?? [])
+    .map((item) => teamsById.get(getTeamId(item.$ref)))
+    .filter(Boolean);
+}
+
+async function fetchCollegeFootballConferenceCatalog(sportKey, dateKey) {
+  const season = getScheduleSeason(sportKey, dateKey);
+  const base = `${CORE_API_ROOT}/football/leagues/college-football/seasons/${season}/types/2/groups`;
+  const catalog = createConferenceCatalog(sportKey);
+  const teamData = await fetchConferenceData(`${API_ROOT}/${SPORTS[sportKey].path}/teams?limit=1000`, "College football team list");
+  const teamsById = new Map(getTeamEntries(teamData).map((team) => [String(team.id), team]));
+  const topGroups = await fetchConferenceData(`${base}?limit=1000`, "College football divisions");
+  const rootIds = (topGroups.items ?? []).map((item) => getGroupId(item.$ref)).filter(Boolean);
+  const topLevelGroups = await Promise.all(rootIds.map((id) =>
+    fetchConferenceData(`${base}/${id}?lang=en&region=us`, "College football division details")));
+
+  const loadGroup = async (groupId) => {
+    const group = await fetchConferenceData(`${base}/${groupId}?lang=en&region=us`, "College football group details");
+    const node = addConferenceNode(catalog, group.name, groupId);
+    if (group.children?.$ref) {
+      const childList = await fetchConferenceData(`${base}/${groupId}/children?limit=1000`, "College football subgroup list");
+      const childIds = (childList.items ?? []).map((item) => getGroupId(item.$ref)).filter(Boolean);
+      node.children = await Promise.all(childIds.map(loadGroup));
+    } else {
+      addConferenceTeams(catalog, node, await fetchCoreGroupTeams(base, groupId, teamsById));
+    }
+    updateConferenceNodeTeamIds(node);
+    return node;
+  };
+
+  const topChildren = await Promise.all(topLevelGroups.map(async (group) => {
+    if (!group.children?.$ref) return loadGroup(String(group.id));
+    const childList = await fetchConferenceData(`${base}/${group.id}/children?limit=1000`, "College football division list");
+    const childIds = (childList.items ?? []).map((item) => getGroupId(item.$ref)).filter(Boolean);
+    return Promise.all(childIds.map(loadGroup));
+  }));
+  catalog.sections = topChildren.flat();
+  catalog.sections.forEach(updateConferenceNodeTeamIds);
+  return catalog;
+}
+
+async function fetchWNBAConferenceCatalog(sportKey) {
+  const catalog = createConferenceCatalog(sportKey);
+  const teams = getTeamEntries(await fetchConferenceData(
+    `${API_ROOT}/${SPORTS[sportKey].path}/teams?limit=100`,
+    "WNBA team list",
+  ));
+  const teamDetails = await Promise.all(teams.map(async (team) => {
+    const detail = await fetchConferenceData(
+      `${API_ROOT}/${SPORTS[sportKey].path}/teams/${encodeURIComponent(team.id)}`,
+      "WNBA team conference details",
+    );
+    return { id: String(team.id), groupId: String(detail.team?.groups?.id ?? ""), team };
+  }));
+  const teamIdsByGroup = new Map();
+  for (const team of teamDetails) {
+    if (!team.groupId) continue;
+    if (!teamIdsByGroup.has(team.groupId)) teamIdsByGroup.set(team.groupId, []);
+    teamIdsByGroup.get(team.groupId).push(team.team);
+  }
+  const groupIds = [...teamIdsByGroup.keys()];
+  const groupDetails = await Promise.all(groupIds.map((id) =>
+    fetchConferenceData(
+      `${CORE_API_ROOT}/basketball/leagues/wnba/groups/${id}?lang=en&region=us`,
+      "WNBA conference details",
+    )));
+  catalog.sections = groupDetails.map((group) => {
+    const node = addConferenceNode(catalog, group.name, group.id);
+    addConferenceTeams(catalog, node, teamIdsByGroup.get(String(group.id)) ?? []);
+    updateConferenceNodeTeamIds(node);
+    return node;
+  });
+  return catalog;
+}
+
+async function fetchConferenceCatalog(sportKey, dateKey) {
+  if (sportKey === "NCAAF") return fetchCollegeFootballConferenceCatalog(sportKey, dateKey);
+  if (sportKey === "WNBA") return fetchWNBAConferenceCatalog(sportKey);
+  const catalog = createConferenceCatalog(sportKey);
+  const data = await fetchConferenceData(
+    `${API_ROOT}/${SPORTS[sportKey].path}/groups?limit=1000`,
+    `${SPORTS[sportKey].label} conference list`,
+  );
+  const sourceGroups = data.groups ?? [];
+
+  for (const parent of sourceGroups) {
+    const root = addConferenceNode(catalog, parent.name, parent.abbreviation || parent.name);
+    for (const child of parent.children ?? []) {
+      const division = addConferenceNode(catalog, child.name, child.abbreviation || child.name);
+      addConferenceTeams(catalog, division, child.teams ?? []);
+      updateConferenceNodeTeamIds(division);
+      root.children.push(division);
+    }
+    if (!root.children.length) addConferenceTeams(catalog, root, parent.teams ?? []);
+    updateConferenceNodeTeamIds(root);
+    if (root.teamIds.size) catalog.sections.push(root);
+  }
+  return catalog;
+}
+
+function getConferenceCatalog(sportKey, dateKey) {
+  const seasonKey = sportKey === "NCAAF" ? getScheduleSeason(sportKey, dateKey) : "all";
+  const key = `${sportKey}:${seasonKey}`;
+  if (!conferenceCatalogCache.has(key)) {
+    const request = fetchConferenceCatalog(sportKey, dateKey);
+    conferenceCatalogCache.set(key, request);
+    request.catch(() => conferenceCatalogCache.delete(key));
+  }
+  return conferenceCatalogCache.get(key);
+}
+
+function getConferenceCatalogs(sportKeys, dateKey) {
+  return Promise.all(sportKeys.map((sportKey) => getConferenceCatalog(sportKey, dateKey)));
+}
+
+function getExcludedConferenceKeys(sportKey) {
+  if (!state.excludedConferences.has(sportKey)) state.excludedConferences.set(sportKey, new Set());
+  return state.excludedConferences.get(sportKey);
+}
+
+function renderConferenceOptions(catalogs) {
+  currentConferenceCatalogs = catalogs;
+  const multipleSports = catalogs.length > 1;
+  const markup = catalogs.map((catalog) => {
+    const renderNode = (node, depth = 0) => {
+      const children = node.children.map((child) => renderNode(child, depth + 1)).join("");
+      return `<div class="conference-tree-node" data-conference-node="${cleanText(node.key)}">
+        <div class="conference-tree-row" style="--conference-depth:${depth}">
+          <label class="tv-channel-option">
+            <input type="checkbox" class="conference-option" data-conference-node-key="${cleanText(node.key)}">
+            <span>${cleanText(node.label)}</span>
+          </label>
+          ${node.children.length ? `<button type="button" class="conference-expand" aria-expanded="false" aria-label="Show ${cleanText(node.label)} options">›</button>` : ""}
+        </div>
+        ${node.children.length ? `<div class="conference-tree-children" hidden>${children}</div>` : ""}
+      </div>`;
+    };
+    const sections = catalog.sections.map((node) => renderNode(node)).join("");
+    const sportHeading = multipleSports ? `<h4>${cleanText(SPORTS[catalog.sportKey].label)}</h4>` : "";
+    return `<div class="conference-sport-section">${sportHeading}${sections}</div>`;
+  }).join("");
+  elements.conferenceOptionsList.innerHTML = markup || "";
+  elements.conferenceStatus.textContent = "";
+  updateConferenceDropdown(catalogs);
+}
+
+function updateConferenceDropdown(catalogs) {
+  let totalCount = 0;
+  let selectedCount = 0;
+  const checkboxes = new Map([...elements.conferenceOptionsList.querySelectorAll("[data-conference-node-key]")]
+    .map((checkbox) => [checkbox.dataset.conferenceNodeKey, checkbox]));
+  for (const catalog of catalogs) {
+    const excluded = getExcludedConferenceKeys(catalog.sportKey);
+    totalCount += catalog.teamIds.size;
+    selectedCount += [...catalog.teamIds].filter((teamId) => !excluded.has(teamId)).length;
+    for (const node of catalog.nodes.values()) {
+      const nodeSelectedCount = [...node.teamIds].filter((teamId) => !excluded.has(teamId)).length;
+      const checkbox = checkboxes.get(node.key);
+      if (!checkbox) continue;
+      checkbox.checked = node.teamIds.size > 0 && nodeSelectedCount === node.teamIds.size;
+      checkbox.indeterminate = nodeSelectedCount > 0 && nodeSelectedCount < node.teamIds.size;
+    }
+  }
+  elements.conferenceSelectAll.checked = selectedCount === totalCount;
+  elements.conferenceSelectAll.indeterminate = selectedCount > 0 && selectedCount < totalCount;
+  elements.conferenceSummary.textContent = selectedCount === totalCount
+    ? "All conferences, divisions, and teams"
+    : selectedCount === 0
+      ? "No teams selected"
+      : `${selectedCount} of ${totalCount} teams`;
+}
+
+async function loadConferenceOptions() {
+  const sequence = ++state.conferenceOptionsSequence;
+  const sportKeys = getConferenceSportKeys();
+  const seasonKey = sportKeys.includes("NCAAF") ? getScheduleSeason("NCAAF", getSelectedDate()) : "";
+  const optionsKey = `${sportKeys.join(",")}:${seasonKey}`;
+  elements.conferenceFilters.hidden = sportKeys.length === 0;
+  if (optionsKey === renderedConferenceOptionsKey) return;
+  currentConferenceCatalogs = [];
+  elements.conferenceOptionsList.replaceChildren();
+  elements.conferenceStatus.textContent = sportKeys.length ? "Loading conferences…" : "";
+  if (!sportKeys.length) {
+    renderedConferenceOptionsKey = optionsKey;
+    return;
+  }
+  try {
+    const catalogs = await getConferenceCatalogs(sportKeys, getSelectedDate());
+    if (sequence !== state.conferenceOptionsSequence || elements.conferenceFilters.hidden) return;
+    renderConferenceOptions(catalogs);
+    renderedConferenceOptionsKey = optionsKey;
+  } catch (error) {
+    if (sequence !== state.conferenceOptionsSequence) return;
+    renderedConferenceOptionsKey = "";
+    elements.conferenceStatus.textContent = `Conference options unavailable: ${error.message}`;
+  }
+}
+
+function isConferenceGameSelected(game, catalogs) {
+  const excluded = getExcludedConferenceKeys(game.sportKey);
+  if (!excluded.size) return true;
+  const catalog = catalogs.find((item) => item.sportKey === game.sportKey);
+  if (!catalog) return false;
+  const competitors = getCompetition(game.event).competitors ?? [];
+  return competitors.some((competitor) => {
+    const teamId = String(competitor.team?.id ?? competitor.id ?? "");
+    return catalog.teamIds.has(teamId) && !excluded.has(teamId);
+  });
+}
+
+elements.conferenceOptions.addEventListener("change", (event) => {
+  if (!(event.target instanceof HTMLInputElement)) return;
+  const catalogs = currentConferenceCatalogs;
+  if (event.target === elements.conferenceSelectAll) {
+    for (const catalog of catalogs) {
+      const excluded = getExcludedConferenceKeys(catalog.sportKey);
+      if (event.target.checked) excluded.clear();
+      else catalog.teamIds.forEach((teamId) => excluded.add(teamId));
+    }
+  } else if (event.target.matches("[data-conference-node-key]")) {
+    const catalog = catalogs.find((item) => item.nodes.has(event.target.dataset.conferenceNodeKey));
+    const node = catalog?.nodes.get(event.target.dataset.conferenceNodeKey);
+    if (!node) return;
+    const excluded = getExcludedConferenceKeys(catalog.sportKey);
+    node.teamIds.forEach((teamId) => event.target.checked ? excluded.delete(teamId) : excluded.add(teamId));
+  } else {
+    return;
+  }
+  updateConferenceDropdown(catalogs);
+  loadScores();
+});
+
+elements.conferenceOptions.addEventListener("click", (event) => {
+  if (!(event.target instanceof Element)) return;
+  const button = event.target.closest(".conference-expand");
+  if (!button) return;
+  const node = button.closest(".conference-tree-node");
+  const children = node?.querySelector(":scope > .conference-tree-children");
+  if (!children) return;
+  const expanded = button.getAttribute("aria-expanded") !== "true";
+  button.setAttribute("aria-expanded", String(expanded));
+  button.setAttribute("aria-label", `${expanded ? "Hide" : "Show"} ${node.querySelector(".conference-tree-row span").textContent} options`);
+  children.hidden = !expanded;
+});
+
+function getMonthDateKeys(monthKey) {
+  const year = Number(monthKey.slice(0, 4));
+  const month = Number(monthKey.slice(4, 6));
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return Array.from({ length: daysInMonth }, (_, index) =>
+    `${monthKey}${String(index + 1).padStart(2, "0")}`);
+}
+
+function getMonthKeyOffset(monthKey, offset) {
+  const date = new Date(Date.UTC(Number(monthKey.slice(0, 4)), Number(monthKey.slice(4, 6)) - 1 + offset, 1));
+  return `${date.getUTCFullYear()}${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+function formatMonthLabel(monthKey) {
+  const date = new Date(Date.UTC(Number(monthKey.slice(0, 4)), Number(monthKey.slice(4, 6)) - 1, 1));
+  return new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "long", year: "numeric" }).format(date);
+}
+
+function renderCalendarGrid(counts = null) {
+  const dates = getMonthDateKeys(state.calendarMonth);
+  const year = Number(state.calendarMonth.slice(0, 4));
+  const month = Number(state.calendarMonth.slice(4, 6));
+  const leadingDays = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+  const selectedDate = getSelectedDate();
+  const today = getCentralDate();
+  elements.calendarMonthLabel.textContent = formatMonthLabel(state.calendarMonth);
+  const weekdayHeaders = ["S", "M", "T", "W", "T", "F", "S"]
+    .map((day) => `<span class="calendar-weekday" aria-hidden="true">${day}</span>`)
+    .join("");
+  const blanks = Array.from({ length: leadingDays }, () => `<span class="calendar-day-empty" aria-hidden="true"></span>`).join("");
+  const days = dates.map((dateKey) => {
+    const count = counts?.get(dateKey);
+    const day = Number(dateKey.slice(-2));
+    const isSelected = dateKey === selectedDate;
+    const label = count == null ? `${day}, game count loading` : `${day}, ${count} ${count === 1 ? "game" : "games"}`;
+    return `<button type="button" class="calendar-day${isSelected ? " selected" : ""}${dateKey === today ? " today" : ""}" data-calendar-date="${dateKey}" aria-label="${label}" aria-pressed="${isSelected}">
+      <span class="calendar-day-number">${day}</span>
+      <span class="calendar-game-count">${count == null ? "…" : count}</span>
+    </button>`;
+  }).join("");
+  elements.calendarGrid.innerHTML = `${weekdayHeaders}${blanks}${days}`;
+}
+
+function applyCalendarGameFilters(games, catalogs = []) {
+  let filtered = games;
+  if (state.tab !== "My Teams" && state.tab !== "Golf") {
+    filtered = filtered.filter((game) => isConferenceGameSelected(game, catalogs));
+  }
+  if ((state.day === "today" || state.calendarDate) && state.tvChannels.size !== TV_CHANNEL_KEYS.size) {
+    filtered = filtered.filter(({ event }) => isSelectedTVGame(event));
+  }
+  if (state.rankedOnly && ["NCAAF", "NCAAM", "NCAAW"].includes(state.tab)) {
+    filtered = filtered.filter(isRankedGame);
+  }
+  if ((state.day === "today" || state.calendarDate) && state.upcomingView === "upcoming") {
+    filtered = filtered.filter(({ event }) => !getStatus(event).isLive);
+  }
+  return filtered;
+}
+
+async function loadCalendarCounts() {
+  const sequence = ++state.calendarLoadSequence;
+  const monthKey = state.calendarMonth;
+  const dates = getMonthDateKeys(monthKey);
+  const start = dates[0];
+  const end = dates[dates.length - 1];
+  const counts = new Map(dates.map((date) => [date, 0]));
+  renderCalendarGrid();
+  elements.calendarStatus.textContent = "Loading game counts…";
+
+  try {
+    const selectedTabs = tabsForSelection(state.tab);
+    const catalogs = state.tab !== "My Teams" && state.tab !== "Golf"
+      ? await getConferenceCatalogs(selectedTabs, start)
+      : [];
+    if (sequence !== state.calendarLoadSequence) return;
+    if (state.tab === "Golf") {
+      const { events = [] } = await fetchGolfScoreboard(`${start}-${end}`);
+      for (const event of events) {
+        const eventStart = getCentralDateKey(event.date);
+        const eventEnd = getCentralDateKey(event.endDate || event.date);
+        for (const date of dates) {
+          if (date >= eventStart && date <= eventEnd) counts.set(date, counts.get(date) + 1);
+        }
+      }
+    } else if (state.tab === "My Teams") {
+      const results = await Promise.all(selectedTabs.map((sportKey) =>
+        fetchMyTeamSeasonSchedule(sportKey, getScheduleSeason(sportKey, start))));
+      const games = results.flatMap((events, index) => events.map((event) => ({ event, sportKey: selectedTabs[index] })))
+        .filter(({ event, sportKey }) => {
+          const date = getCentralDateKey(event.date);
+          return date >= start && date <= end && isMyTeamEvent(event, sportKey);
+        });
+      const pickedGames = await fetchPickedGames(selectedTabs, "today", start);
+      const uniqueGames = new Map(games.map((game) => [`${game.sportKey}:${game.event.id}`, game]));
+      for (const game of pickedGames) uniqueGames.set(`${game.sportKey}:${game.event.id}`, game);
+      for (const game of applyCalendarGameFilters([...uniqueGames.values()], catalogs)) {
+        const date = getCentralDateKey(game.event.date);
+        if (counts.has(date)) counts.set(date, counts.get(date) + 1);
+      }
+    } else {
+      const scoreboardDates = [addCalendarDays(start, -1), ...dates, addCalendarDays(end, 1)];
+      const requests = scoreboardDates.flatMap((date) => selectedTabs.map((sportKey) => ({ date, sportKey })));
+      const games = new Map();
+      const batchSize = 8;
+      for (let index = 0; index < requests.length; index += batchSize) {
+        const batch = requests.slice(index, index + batchSize);
+        const results = await Promise.allSettled(batch.map(({ date, sportKey }) => fetchCalendarScoreboard(sportKey, date)));
+        if (sequence !== state.calendarLoadSequence) return;
+        const failed = results.find((result) => result.status === "rejected");
+        if (failed?.status === "rejected") throw failed.reason;
+        results.forEach((result, resultIndex) => {
+          const sportKey = batch[resultIndex].sportKey;
+          if (result.status !== "fulfilled") return;
+          for (const event of result.value.events ?? []) games.set(`${sportKey}:${event.id}`, { event, sportKey });
+        });
+      }
+      for (const game of applyCalendarGameFilters([...games.values()], catalogs)) {
+        const date = getCentralDateKey(game.event.date);
+        if (counts.has(date)) counts.set(date, counts.get(date) + 1);
+      }
+    }
+
+    if (sequence !== state.calendarLoadSequence) return;
+    renderCalendarGrid(counts);
+    elements.calendarStatus.textContent = "Counts reflect the selected tab and filters.";
+  } catch (error) {
+    if (sequence !== state.calendarLoadSequence) return;
+    renderCalendarGrid(new Map(dates.map((date) => [date, null])));
+    elements.calendarStatus.textContent = `Game counts unavailable: ${error.message}`;
+  }
+}
+
+elements.calendarPreviousMonth.addEventListener("click", () => {
+  state.calendarMonth = getMonthKeyOffset(state.calendarMonth, -1);
+  loadCalendarCounts();
+  loadConferenceOptions();
+});
+
+elements.calendarNextMonth.addEventListener("click", () => {
+  state.calendarMonth = getMonthKeyOffset(state.calendarMonth, 1);
+  loadCalendarCounts();
+  loadConferenceOptions();
+});
+
+elements.calendarGrid.addEventListener("click", (event) => {
+  if (!(event.target instanceof Element)) return;
+  const button = event.target.closest("[data-calendar-date]");
+  if (!button) return;
+  state.calendarDate = button.dataset.calendarDate;
+  state.day = state.calendarDate < getCentralDate() ? "yesterday" : "today";
+  const isExactTodayOrYesterday = state.calendarDate === getCentralDate() || state.calendarDate === getCentralDate(-1);
+  document.querySelectorAll(".date-switch button").forEach((dateButton) => {
+    const selected = isExactTodayOrYesterday && dateButton.dataset.day === state.day;
+    dateButton.classList.toggle("selected", selected);
+    dateButton.setAttribute("aria-pressed", String(selected));
+  });
+  renderCalendarGrid();
+  loadScores();
+});
+
+renderCalendarGrid();
+
+elements.tvChannelOptions.insertAdjacentHTML("beforeend", TV_CHANNELS.map(({ key, label }) => `
+  <label class="tv-channel-option">
+    <input type="checkbox" data-tv-channel="${cleanText(key)}" checked>
+    <span>${cleanText(label)}</span>
+  </label>
+`).join(""));
+
+function updateTVChannelDropdown() {
+  const allSelected = state.tvChannels.size === TV_CHANNEL_KEYS.size;
+  elements.tvChannelSelectAll.checked = allSelected;
+  elements.tvChannelSummary.textContent = allSelected
+    ? "All channels"
+    : state.tvChannels.size === 0
+      ? "No channels selected"
+      : `${state.tvChannels.size} channel${state.tvChannels.size === 1 ? "" : "s"} selected`;
+  elements.tvChannelOptions.querySelectorAll("[data-tv-channel]").forEach((checkbox) => {
+    checkbox.checked = state.tvChannels.has(checkbox.dataset.tvChannel);
+  });
+}
+
+elements.tvChannelOptions.addEventListener("change", (event) => {
+  if (!(event.target instanceof HTMLInputElement)) return;
+  if (event.target === elements.tvChannelSelectAll) {
+    state.tvChannels = new Set(event.target.checked ? TV_CHANNEL_KEYS : []);
+  } else {
+    const { tvChannel } = event.target.dataset;
+    if (!TV_CHANNEL_KEYS.has(tvChannel)) return;
+    if (event.target.checked) state.tvChannels.add(tvChannel);
+    else state.tvChannels.delete(tvChannel);
+  }
+  updateTVChannelDropdown();
+  loadScores();
+});
+
+updateTVChannelDropdown();
 
 function loadSavedPicks() {
   try {
@@ -356,6 +908,7 @@ function getScheduleSeason(sportKey, dateKey) {
 }
 
 function getSelectedDate() {
+  if (state.calendarDate) return state.calendarDate;
   return getCentralDate(state.day === "yesterday" ? -1 : 0);
 }
 
@@ -628,12 +1181,15 @@ function getBroadcast(event) {
   return getBroadcastNames(event).join(", ");
 }
 
-function isAllowedTVGame(event) {
-  return getBroadcastNames(event).some((broadcastName) => {
+function getTVChannels(event) {
+  return getBroadcastNames(event).map((broadcastName) => {
     const normalized = broadcastName.toLowerCase().replace(/\s+/g, " ").trim();
-    const channel = TV_CHANNEL_ALIASES.get(normalized) || normalized;
-    return ALLOWED_TV_CHANNELS.has(channel);
-  });
+    return TV_CHANNEL_ALIASES.get(normalized) || normalized;
+  }).filter((channel) => TV_CHANNEL_KEYS.has(channel));
+}
+
+function isSelectedTVGame(event) {
+  return getTVChannels(event).some((channel) => state.tvChannels.has(channel));
 }
 
 function teamLogo(team) {
@@ -671,6 +1227,11 @@ function getTop25Rank(team, sportKey) {
   if (!["NCAAF", "NCAAM", "NCAAW"].includes(sportKey)) return null;
   const rank = Number(team.curatedRank?.current ?? team.rank ?? team.team?.rank);
   return Number.isInteger(rank) && rank >= 1 && rank <= 25 ? rank : null;
+}
+
+function isRankedGame({ event, sportKey }) {
+  const { home, away } = getCompetitors(event);
+  return getTop25Rank(home, sportKey) !== null || getTop25Rank(away, sportKey) !== null;
 }
 
 function renderScoreRow(team, periodColumns, isAway, sportKey, periodScoresLoading = false) {
@@ -742,6 +1303,32 @@ function renderEvent(event, sportKey, oddsLoading = false, oddsOverride, periodS
 }
 
 async function fetchScoreboard(sportKey, date) {
+  return fetchScoreboardUncached(sportKey, date);
+}
+
+function fetchCalendarScoreboard(sportKey, date) {
+  const key = `${sportKey}:${date}`;
+  const cached = dailyScoreboardCache.get(key);
+  if (cached && Date.now() - cached.cachedAt < 60_000) return cached.promise;
+  const promise = fetchScoreboard(sportKey, date);
+  dailyScoreboardCache.set(key, { promise, cachedAt: Date.now() });
+  promise.catch(() => dailyScoreboardCache.delete(key));
+  return promise;
+}
+
+async function fetchCalendarGamesForDate(sportKey, date) {
+  const scoreboards = await Promise.all([-1, 0, 1].map((offset) =>
+    fetchCalendarScoreboard(sportKey, addCalendarDays(date, offset))));
+  const games = new Map();
+  for (const scoreboard of scoreboards) {
+    for (const event of scoreboard.events ?? []) {
+      if (getCentralDateKey(event.date) === date) games.set(event.id, { event, sportKey });
+    }
+  }
+  return [...games.values()];
+}
+
+async function fetchScoreboardUncached(sportKey, date) {
   const sport = SPORTS[sportKey];
   const groupFilter = ["NCAAM", "NCAAW"].includes(sportKey) ? "&groups=50" : "";
   const response = await fetch(`${API_ROOT}/${sport.path}/scoreboard?dates=${date}${groupFilter}`, { headers: { Accept: "application/json" } });
@@ -1538,7 +2125,9 @@ async function refreshGolfPickProgress() {
   });
   if (!tournaments.length) return;
   try {
-    const { start, end } = getGolfWeekBounds(state.day);
+    const { start, end } = state.calendarDate
+      ? { start: state.calendarDate, end: state.calendarDate }
+      : getGolfWeekBounds(state.day);
     const scoreboard = await fetchGolfScoreboard(`${start}-${end}`);
     for (const tournament of tournaments) {
       const eventId = tournament.dataset.golfEventId;
@@ -1612,24 +2201,26 @@ async function loadGolfPlayerCourseAssignments(button) {
 }
 
 async function loadGolfScores(sequence) {
-  const { start, end } = getGolfWeekBounds(state.day);
+  const { start, end } = state.calendarDate
+    ? { start: state.calendarDate, end: state.calendarDate }
+    : getGolfWeekBounds(state.day);
   const tourKey = state.golfTour;
   const tour = GOLF_TOURS[tourKey];
   if (!tour?.apiLeague) {
-    elements.gameCount.hidden = true;
     elements.scoreList.innerHTML = `<div class="empty-state"><strong>${cleanText(tour?.label ?? "Golf tour")} leaderboard unavailable</strong><p>ESPN's public golf API does not provide a scoreboard for this tour.</p></div>`;
     return;
   }
-  elements.gameCount.hidden = true;
   try {
     const scoreboard = await fetchGolfScoreboard(`${start}-${end}`);
     const events = (scoreboard.events ?? []).filter((event) => {
-      const eventDate = event.date?.slice(0, 10).replaceAll("-", "");
-      return eventDate && eventDate >= start && eventDate <= end;
+      const eventStart = getCentralDateKey(event.date);
+      const eventEnd = getCentralDateKey(event.endDate || event.date);
+      return state.calendarDate
+        ? eventStart <= end && eventEnd >= start
+        : eventStart && eventStart >= start && eventStart <= end;
     }).sort((left, right) => new Date(left.date) - new Date(right.date));
     if (sequence !== state.refreshSequence) return;
     if (!events.length) {
-      elements.gameCount.textContent = "";
       elements.scoreList.innerHTML = `<div class="empty-state"><strong>No tournament this week</strong><p>No ${cleanText(tour.label)} event is scheduled between ${cleanText(formatGolfTournamentDate(`${start.slice(0, 4)}-${start.slice(4, 6)}-${start.slice(6, 8)}`))} and ${cleanText(formatGolfTournamentDate(`${end.slice(0, 4)}-${end.slice(4, 6)}-${end.slice(6, 8)}`))}.</p></div>`;
       return;
     }
@@ -1652,7 +2243,6 @@ async function loadGolfScores(sequence) {
     }
   } catch (error) {
     if (sequence !== state.refreshSequence) return;
-    elements.gameCount.textContent = "";
     elements.scoreList.innerHTML = `<div class="error-state">${cleanText(`Golf leaderboard could not be loaded: ${error.message}`)}</div>`;
   }
 }
@@ -1742,7 +2332,23 @@ async function fetchNFLWeek(daySelection) {
   return [...uniqueEvents.values()].map((event) => ({ event, sportKey: "NFL" }));
 }
 
-async function fetchMyTeamSchedule(sportKey, fromDate) {
+function fetchMyTeamSeasonSchedule(sportKey, season) {
+  const sport = SPORTS[sportKey];
+  const key = `${sportKey}:${season}`;
+  const cached = myTeamScheduleCache.get(key);
+  if (cached && Date.now() - cached.cachedAt < 60_000) return cached.promise;
+  const promise = fetch(`${API_ROOT}/${sport.path}/teams/${sport.teamId}/schedule?season=${season}`, { headers: { Accept: "application/json" } })
+    .then((response) => {
+      if (!response.ok) throw new Error(`${sport.label} schedule returned HTTP ${response.status}`);
+      return response.json();
+    })
+    .then((data) => data.events ?? []);
+  myTeamScheduleCache.set(key, { promise, cachedAt: Date.now() });
+  promise.catch(() => myTeamScheduleCache.delete(key));
+  return promise;
+}
+
+async function fetchMyTeamSchedule(sportKey, fromDate, exactDate = false) {
   const sport = SPORTS[sportKey];
   const season = getScheduleSeason(sportKey, fromDate);
   const response = await fetch(`${API_ROOT}/${sport.path}/teams/${sport.teamId}/schedule?season=${season}`, { headers: { Accept: "application/json" } });
@@ -1751,7 +2357,7 @@ async function fetchMyTeamSchedule(sportKey, fromDate) {
   return (data.events ?? [])
     .filter((event) => {
       const eventDate = getCentralDateKey(event.date);
-      return eventDate && eventDate >= fromDate;
+      return eventDate && (exactDate ? eventDate === fromDate : eventDate >= fromDate);
     })
     .map((event) => ({ event, sportKey }));
 }
@@ -1800,7 +2406,10 @@ function renderGamesByDay(games) {
   }
   return [...groups.entries()].map(([dateKey, dayGames]) => `
     <section class="day-group">
-      <h3 class="day-heading">${cleanText(formatDayHeading(dateKey))}</h3>
+      <h3 class="day-heading">
+        <span>${cleanText(formatDayHeading(dateKey))}</span>
+        <span class="day-game-count">${dayGames.length} ${dayGames.length === 1 ? "GAME" : "GAMES"}</span>
+      </h3>
         <div class="day-games">${dayGames.map(({ event, sportKey, oddsLoading, oddsOverride, periodScoresLoading }) => renderEvent(event, sportKey, oddsLoading, oddsOverride, periodScoresLoading)).join("")}</div>
     </section>
   `).join("");
@@ -1895,22 +2504,27 @@ async function loadScores() {
   const sequence = ++state.refreshSequence;
   const date = getSelectedDate();
   const selectedTabs = tabsForSelection(state.tab);
+  elements.conferenceFilters.hidden = getConferenceSportKeys().length === 0;
+  loadConferenceOptions();
   updateDateSwitchLabels();
   elements.scoreList.innerHTML = `<div class="loading-state"><span class="loader"></span><span>Checking the scoreboard…</span></div>`;
-  elements.gameCount.hidden = state.tab === "Golf";
-  elements.gameCount.textContent = "";
-  const usesNFLSlate = selectedTabs.includes("NFL");
-  const selectedDateLabel = `${state.day === "today" ? "TODAY" : "YESTERDAY"} · ${formatSelectedDate().toUpperCase()}`;
-  const golfWeek = state.tab === "Golf" ? getGolfWeekBounds(state.day) : null;
-  elements.dateLabel.textContent = state.tab === "Golf"
+  loadCalendarCounts();
+  const usesNFLSlate = state.tab === "NFL";
+  const selectedDateLabel = state.calendarDate
+    ? formatDayHeading(date).toUpperCase()
+    : `${state.day === "today" ? "TODAY" : "YESTERDAY"} · ${formatSelectedDate().toUpperCase()}`;
+  const golfWeek = state.tab === "Golf"
+    ? state.calendarDate ? { start: state.calendarDate, end: state.calendarDate } : getGolfWeekBounds(state.day)
+    : null;
+  elements.dateLabel.textContent = state.tab === "Golf" && !state.calendarDate
     ? `${state.day === "yesterday" ? "LAST WEEK" : "THIS WEEK"} · ${golfWeek.start}–${golfWeek.end}`
-    : state.tab === "My Teams" && state.day === "today"
+    : state.tab === "My Teams" && state.day === "today" && !state.calendarDate
     ? `TODAY + UPCOMING · ${formatSelectedDate().toUpperCase()}`
-    : state.tab === "My Teams" && state.day === "yesterday"
+    : state.tab === "My Teams" && state.day === "yesterday" && !state.calendarDate
       ? "PREVIOUS FINALS · THIS SEASON"
-    : state.tab === "NFL"
+    : state.tab === "NFL" && !state.calendarDate
       ? formatNFLSlateLabel()
-    : usesNFLSlate
+    : usesNFLSlate && !state.calendarDate
       ? `${selectedDateLabel} · NFL: ${formatCalendarDate(getNFLSlateDates(state.day)[0])}–${formatCalendarDate(getNFLSlateDates(state.day)[4])}`.toUpperCase()
       : selectedDateLabel;
   elements.sectionTitle.textContent = state.tab === "My Teams"
@@ -1919,11 +2533,13 @@ async function loadScores() {
       : `My Teams - ${MY_TEAM_SECTION_TITLES[state.myTeamsLeague]}`
     : state.tab === "All" ? "All Sports"
       : state.tab === "Golf" ? `Golf - ${GOLF_TOURS[state.golfTour].label}` : state.tab;
-  elements.sectionHeading.classList.toggle("non-my-teams", state.tab !== "My Teams");
+  elements.scoreList.classList.toggle("non-my-teams", state.tab !== "My Teams");
   elements.myTeamFilters.hidden = state.tab !== "My Teams";
   elements.golfTourFilters.hidden = state.tab !== "Golf";
-  elements.todayViewSwitch.hidden = state.tab === "Golf" || state.day !== "today";
-  elements.upcomingViewSwitch.hidden = state.tab === "Golf" || state.day !== "today";
+  elements.conferenceFilters.hidden = getConferenceSportKeys().length === 0;
+  elements.rankedViewSwitch.hidden = !["NCAAF", "NCAAM", "NCAAW"].includes(state.tab);
+  elements.tvChannelFilters.hidden = state.tab === "Golf" || (state.day !== "today" && !state.calendarDate);
+  elements.upcomingViewSwitch.hidden = state.tab === "Golf" || (state.day !== "today" && !state.calendarDate);
   elements.sectionKicker.textContent = formatCentralDateTime();
 
   if (state.tab === "Golf") {
@@ -1932,12 +2548,16 @@ async function loadScores() {
   }
 
   const results = await Promise.allSettled(selectedTabs.map(async (sportKey) => {
-    const events = state.tab === "My Teams" && state.day === "today"
+    const events = state.tab === "My Teams" && state.calendarDate
+      ? await fetchMyTeamSchedule(sportKey, date, true)
+      : state.tab === "My Teams" && state.day === "today"
       ? await fetchMyTeamSchedule(sportKey, date)
       : state.tab === "My Teams" && state.day === "yesterday"
         ? await fetchMyTeamResults(sportKey, getCentralDate())
-      : sportKey === "NFL"
+      : sportKey === "NFL" && state.tab === "NFL" && !state.calendarDate
         ? await fetchNFLWeek(state.day)
+      : state.calendarDate
+        ? await fetchCalendarGamesForDate(sportKey, date)
         : (await fetchScoreboard(sportKey, date)).events?.map((event) => ({ event, sportKey })) ?? [];
     return state.tab === "My Teams" ? events.filter(({ event }) => isMyTeamEvent(event, sportKey)) : events;
   }));
@@ -1953,14 +2573,39 @@ async function loadScores() {
     const pickedGames = await fetchPickedGames(selectedTabs, state.day, date);
     if (sequence !== state.refreshSequence) return;
     const existingGames = new Set(games.map(({ sportKey, event }) => `${sportKey}:${event.id}`));
-    games.push(...pickedGames.filter(({ sportKey, event }) => !existingGames.has(`${sportKey}:${event.id}`)));
+    games.push(...pickedGames
+      .filter(({ event }) => !state.calendarDate || getCentralDateKey(event.date) === date)
+      .filter(({ sportKey, event }) => !existingGames.has(`${sportKey}:${event.id}`)));
   }
-  if (state.day === "today" && state.todayView === "tv") {
+  if (state.calendarDate) {
     for (let index = games.length - 1; index >= 0; index -= 1) {
-      if (!isAllowedTVGame(games[index].event)) games.splice(index, 1);
+      if (getCentralDateKey(games[index].event.date) !== date) games.splice(index, 1);
     }
   }
-  if (state.day === "today" && state.upcomingView === "upcoming") {
+  if (state.tab !== "My Teams" && state.tab !== "Golf") {
+    let catalogs = [];
+    try {
+      catalogs = await getConferenceCatalogs(selectedTabs, date);
+    } catch (error) {
+      elements.conferenceStatus.textContent = `Conference filtering unavailable: ${error.message}`;
+    }
+    if (sequence !== state.refreshSequence) return;
+    for (let index = games.length - 1; index >= 0; index -= 1) {
+      if (!isConferenceGameSelected(games[index], catalogs)) games.splice(index, 1);
+    }
+  }
+  if (state.rankedOnly && ["NCAAF", "NCAAM", "NCAAW"].includes(state.tab)) {
+    for (let index = games.length - 1; index >= 0; index -= 1) {
+      if (!isRankedGame(games[index])) games.splice(index, 1);
+    }
+  }
+  const isTVChannelFiltered = state.tvChannels.size !== TV_CHANNEL_KEYS.size;
+  if ((state.day === "today" || state.calendarDate) && isTVChannelFiltered) {
+    for (let index = games.length - 1; index >= 0; index -= 1) {
+      if (!isSelectedTVGame(games[index].event)) games.splice(index, 1);
+    }
+  }
+  if ((state.day === "today" || state.calendarDate) && state.upcomingView === "upcoming") {
     for (let index = games.length - 1; index >= 0; index -= 1) {
       if (getStatus(games[index].event).isLive) games.splice(index, 1);
     }
@@ -1980,8 +2625,6 @@ async function loadScores() {
     if (liveDifference) return liveDifference;
     return new Date(left.event.date) - new Date(right.event.date);
   });
-  elements.gameCount.textContent = `${sortedGames.length} ${sortedGames.length === 1 ? "GAME" : "GAMES"}`;
-
   if (sortedGames.length) {
     const loadTeamOdds = state.tab === "My Teams" && state.day === "today";
     const loadTeamPeriodScores = state.tab === "My Teams" && state.day === "yesterday";
@@ -2012,7 +2655,9 @@ async function loadScores() {
   } else if (errors.length === selectedTabs.length) {
     elements.scoreList.innerHTML = `<div class="error-state">${cleanText(errors.join(" · "))}</div>`;
   } else {
-    const message = state.day === "today" && state.todayView === "tv"
+    const message = state.rankedOnly && ["NCAAF", "NCAAM", "NCAAW"].includes(state.tab)
+      ? "No ranked games are listed for this date."
+      : (state.day === "today" || state.calendarDate) && isTVChannelFiltered
       ? "No games with the selected TV channels are listed for today."
       : state.tab === "My Teams" && state.day === "yesterday"
       ? "No completed games found for your teams this season."
@@ -3935,25 +4580,23 @@ document.querySelectorAll(".golf-tour-filter").forEach((button) => {
 
 document.querySelectorAll(".date-switch button").forEach((button) => {
   button.addEventListener("click", () => {
+    state.calendarDate = null;
     state.day = button.dataset.day;
     document.querySelectorAll(".date-switch button").forEach((dayButton) => {
       const selected = dayButton === button;
       dayButton.classList.toggle("selected", selected);
       dayButton.setAttribute("aria-pressed", String(selected));
     });
-    elements.todayViewSwitch.hidden = state.tab === "Golf" || state.day !== "today";
+    renderCalendarGrid();
     loadScores();
   });
 });
 
-document.querySelectorAll(".today-view-switch button").forEach((button) => {
+document.querySelectorAll(".ranked-view-switch button").forEach((button) => {
   button.addEventListener("click", () => {
-    state.todayView = button.dataset.todayView;
-    document.querySelectorAll(".today-view-switch button").forEach((viewButton) => {
-      const selected = viewButton === button;
-      viewButton.classList.toggle("selected", selected);
-      viewButton.setAttribute("aria-pressed", String(selected));
-    });
+    state.rankedOnly = !state.rankedOnly;
+    button.classList.toggle("selected", state.rankedOnly);
+    button.setAttribute("aria-pressed", String(state.rankedOnly));
     loadScores();
   });
 });
