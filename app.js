@@ -10,6 +10,7 @@ const SPORTS = {
   NBA: { path: "basketball/nba", label: "NBA", periods: 4, periodLabel: "Q", periodMinutes: 12, overtimeMinutes: 5, teamId: "8" },
   WNBA: { path: "basketball/wnba", label: "WNBA", periods: 4, periodLabel: "Q", periodMinutes: 10, overtimeMinutes: 5, teamId: "5" },
   Golf: { path: "golf/pga", label: "Golf", periods: 4, periodLabel: "R", periodMinutes: null },
+  UFC: { path: "mma/ufc", label: "UFC", periods: 3, periodLabel: "R", periodMinutes: 5 },
 };
 const GOLF_PLAYER_BET_OPTIONS = [
   ["winner", "Outright Winner"],
@@ -49,6 +50,10 @@ const GOLF_TOURS = {
 const scoreboardCache = new Map();
 const dailyScoreboardCache = new Map();
 const myTeamScheduleCache = new Map();
+const ufcFighterProfileCache = new Map();
+const ufcFightOddsCache = new Map();
+const UFC_CORE_API_ROOT = "https://sports.core.api.espn.com/v2/sports/mma/leagues/ufc";
+let ufcRankingsRequest = null;
 const conferenceCatalogCache = new Map();
 let currentConferenceCatalogs = [];
 let renderedConferenceOptionsKey = "";
@@ -147,7 +152,6 @@ const elements = {
   sectionKicker: document.querySelector("#section-kicker"),
   sectionTitle: document.querySelector("#section-title"),
   dateLabel: document.querySelector("#date-label"),
-  refreshButton: document.querySelector("#refresh-button"),
   pullIndicator: document.querySelector("#pull-indicator"),
   pullIndicatorLabel: document.querySelector("#pull-indicator-label"),
   myTeamFilters: document.querySelector("#my-team-filters"),
@@ -162,7 +166,6 @@ const elements = {
   conferenceOptionsList: document.querySelector("#conference-options-list"),
   conferenceSelectAll: document.querySelector("#conference-select-all"),
   conferenceStatus: document.querySelector("#conference-status"),
-  upcomingViewSwitch: document.querySelector("#upcoming-view-switch"),
   rankedViewSwitch: document.querySelector("#ranked-view-switch"),
   calendarMonthLabel: document.querySelector("#calendar-month-label"),
   calendarGrid: document.querySelector("#calendar-grid"),
@@ -176,7 +179,7 @@ function setupMobileNavigationAccordion() {
   const content = document.querySelector("#mobile-navigation-accordion-content");
   const toggle = document.querySelector("#mobile-navigation-accordion-toggle");
   const backdrop = document.querySelector("#mobile-navigation-backdrop");
-  [".tabs", "#my-team-filters", ".date-controls", "#tv-channel-filters", "#conference-filters", "#golf-tour-filters", "#navigation-calendar"]
+  [".tabs", "#my-team-filters", "#ranked-view-switch", "#tv-channel-filters", "#conference-filters", "#golf-tour-filters", "#navigation-calendar"]
     .forEach((selector) => content.append(document.querySelector(selector)));
   accordion.hidden = false;
   content.hidden = false;
@@ -194,16 +197,6 @@ function setupMobileNavigationAccordion() {
   toggle.addEventListener("click", () => {
     const expanded = toggle.getAttribute("aria-expanded") !== "true";
     setExpanded(expanded);
-  });
-  document.querySelector(".tabs").addEventListener("click", (event) => {
-    if (!(event.target instanceof Element) || !event.target.closest(".tab")) return;
-    setExpanded(false);
-    toggle.focus();
-  });
-  document.querySelector("#calendar-grid").addEventListener("click", (event) => {
-    if (!(event.target instanceof Element) || !event.target.closest("[data-calendar-date]")) return;
-    setExpanded(false);
-    toggle.focus();
   });
   backdrop.addEventListener("click", () => {
     setExpanded(false);
@@ -226,7 +219,6 @@ const state = {
   calendarMonth: getCentralDate().slice(0, 6),
   calendarLoadSequence: 0,
   conferenceOptionsSequence: 0,
-  upcomingView: "all",
   rankedOnly: false,
   tvChannels: new Set(TV_CHANNEL_KEYS),
   excludedConferences: new Map(),
@@ -297,6 +289,13 @@ function getTeamId(reference) {
   return reference?.match(/\/teams\/(\d+)/)?.[1];
 }
 
+function formatCollegeConferenceName(name) {
+  if (name === "Atlantic Coast Conference") return "ACC";
+  if (name === "Southeastern Conference") return "SEC";
+  if (name === "Conference USA" || name === "FBS Independents") return name;
+  return name.replace(/ Conference$/, "");
+}
+
 async function fetchCoreGroupTeams(base, groupId, teamsById) {
   const data = await fetchConferenceData(`${base}/${groupId}/teams?limit=1000`, "Conference team list");
   return (data.items ?? [])
@@ -315,13 +314,13 @@ async function fetchCollegeFootballConferenceCatalog(sportKey, dateKey) {
   const topLevelGroups = await Promise.all(rootIds.map((id) =>
     fetchConferenceData(`${base}/${id}?lang=en&region=us`, "College football division details")));
 
-  const loadGroup = async (groupId) => {
-    const group = await fetchConferenceData(`${base}/${groupId}?lang=en&region=us`, "College football group details");
-    const node = addConferenceNode(catalog, group.name, groupId);
+  const loadGroup = async (groupId, knownGroup) => {
+    const group = knownGroup ?? await fetchConferenceData(`${base}/${groupId}?lang=en&region=us`, "College football group details");
+    const node = addConferenceNode(catalog, formatCollegeConferenceName(group.name), groupId);
     if (group.children?.$ref) {
       const childList = await fetchConferenceData(`${base}/${groupId}/children?limit=1000`, "College football subgroup list");
       const childIds = (childList.items ?? []).map((item) => getGroupId(item.$ref)).filter(Boolean);
-      node.children = await Promise.all(childIds.map(loadGroup));
+      node.children = await Promise.all(childIds.map((childId) => loadGroup(childId)));
     } else {
       addConferenceTeams(catalog, node, await fetchCoreGroupTeams(base, groupId, teamsById));
     }
@@ -330,10 +329,16 @@ async function fetchCollegeFootballConferenceCatalog(sportKey, dateKey) {
   };
 
   const topChildren = await Promise.all(topLevelGroups.map(async (group) => {
-    if (!group.children?.$ref) return loadGroup(String(group.id));
+    if (!group.children?.$ref) {
+      return ["FBS", "FCS"].includes(group.name) ? [await loadGroup(String(group.id), group)] : [];
+    }
     const childList = await fetchConferenceData(`${base}/${group.id}/children?limit=1000`, "College football division list");
     const childIds = (childList.items ?? []).map((item) => getGroupId(item.$ref)).filter(Boolean);
-    return Promise.all(childIds.map(loadGroup));
+    const divisions = await Promise.all(childIds.map((id) =>
+      fetchConferenceData(`${base}/${id}?lang=en&region=us`, "College football division details")));
+    return Promise.all(divisions
+      .filter((division) => ["FBS", "FCS"].includes(division.name))
+      .map((division) => loadGroup(String(division.id), division)));
   }));
   catalog.sections = topChildren.flat();
   catalog.sections.forEach(updateConferenceNodeTeamIds);
@@ -385,6 +390,16 @@ async function fetchConferenceCatalog(sportKey, dateKey) {
   const sourceGroups = data.groups ?? [];
 
   for (const parent of sourceGroups) {
+    if (["NCAAM", "NCAAW"].includes(sportKey)) {
+      for (const child of parent.children ?? []) {
+        const conference = addConferenceNode(catalog, formatCollegeConferenceName(child.name), child.abbreviation || child.name);
+        addConferenceTeams(catalog, conference, child.teams ?? []);
+        updateConferenceNodeTeamIds(conference);
+        if (conference.teamIds.size) catalog.sections.push(conference);
+      }
+      continue;
+    }
+
     const root = addConferenceNode(catalog, parent.name, parent.abbreviation || parent.name);
     for (const child of parent.children ?? []) {
       const division = addConferenceNode(catalog, child.name, child.abbreviation || child.name);
@@ -589,7 +604,7 @@ function renderCalendarGrid(counts = null) {
 
 function applyCalendarGameFilters(games, catalogs = []) {
   let filtered = games;
-  if (state.tab !== "My Teams" && state.tab !== "Golf") {
+  if (getConferenceSportKeys().length) {
     filtered = filtered.filter((game) => isConferenceGameSelected(game, catalogs));
   }
   if ((state.day === "today" || state.calendarDate) && state.tvChannels.size !== TV_CHANNEL_KEYS.size) {
@@ -597,9 +612,6 @@ function applyCalendarGameFilters(games, catalogs = []) {
   }
   if (state.rankedOnly && ["NCAAF", "NCAAM", "NCAAW"].includes(state.tab)) {
     filtered = filtered.filter(isRankedGame);
-  }
-  if ((state.day === "today" || state.calendarDate) && state.upcomingView === "upcoming") {
-    filtered = filtered.filter(({ event }) => !getStatus(event).isLive);
   }
   return filtered;
 }
@@ -616,7 +628,7 @@ async function loadCalendarCounts() {
 
   try {
     const selectedTabs = tabsForSelection(state.tab);
-    const catalogs = state.tab !== "My Teams" && state.tab !== "Golf"
+    const catalogs = getConferenceSportKeys().length
       ? await getConferenceCatalogs(selectedTabs, start)
       : [];
     if (sequence !== state.calendarLoadSequence) return;
@@ -662,6 +674,13 @@ async function loadCalendarCounts() {
         });
       }
       for (const game of applyCalendarGameFilters([...games.values()], catalogs)) {
+        if (game.sportKey === "UFC") {
+          for (const fight of game.event.competitions ?? []) {
+            const fightDate = getCentralDateKey(fight.date || game.event.date);
+            if (counts.has(fightDate)) counts.set(fightDate, counts.get(fightDate) + 1);
+          }
+          continue;
+        }
         const date = getCentralDateKey(game.event.date);
         if (counts.has(date)) counts.set(date, counts.get(date) + 1);
       }
@@ -695,12 +714,6 @@ elements.calendarGrid.addEventListener("click", (event) => {
   if (!button) return;
   state.calendarDate = button.dataset.calendarDate;
   state.day = state.calendarDate < getCentralDate() ? "yesterday" : "today";
-  const isExactTodayOrYesterday = state.calendarDate === getCentralDate() || state.calendarDate === getCentralDate(-1);
-  document.querySelectorAll(".date-switch button").forEach((dateButton) => {
-    const selected = isExactTodayOrYesterday && dateButton.dataset.day === state.day;
-    dateButton.classList.toggle("selected", selected);
-    dateButton.setAttribute("aria-pressed", String(selected));
-  });
   renderCalendarGrid();
   loadScores();
 });
@@ -1193,7 +1206,8 @@ function isSelectedTVGame(event) {
 }
 
 function teamLogo(team) {
-  return team.team?.logos?.[0]?.href || team.team?.logo || "";
+  if (String(team.team?.id ?? team.id ?? "") === "2294") return "images/hawk.png";
+  return team.athlete?.flag?.href || team.team?.logos?.[0]?.href || team.team?.logo || "";
 }
 
 function formatScoreValue(value) {
@@ -1235,7 +1249,7 @@ function isRankedGame({ event, sportKey }) {
 }
 
 function renderScoreRow(team, periodColumns, isAway, sportKey, periodScoresLoading = false) {
-  const name = team.team?.shortDisplayName || team.team?.displayName || "TBD";
+  const name = team.athlete?.displayName || team.team?.shortDisplayName || team.team?.displayName || "TBD";
   const rank = getTop25Rank(team, sportKey);
   const scores = getPeriodScores(team);
   const logo = teamLogo(team);
@@ -1249,12 +1263,415 @@ function renderScoreRow(team, periodColumns, isAway, sportKey, periodScoresLoadi
 }
 
 function renderScoreTable(event, sportKey, periodScoresLoading = false) {
+  if (sportKey === "UFC") {
+    const fights = [...(event.competitions ?? [])].reverse();
+    const mainCardStart = Math.max(...fights.map((fight) => new Date(fight.date).getTime()).filter(Number.isFinite));
+    const sections = [
+      { label: "Main Card", fights: fights.filter((fight) => new Date(fight.date).getTime() === mainCardStart) },
+      { label: "Prelims", fights: fights.filter((fight) => new Date(fight.date).getTime() !== mainCardStart) },
+    ].filter((section) => section.fights.length);
+    return `<h2 class="ufc-event-title">${cleanText(event.name || "UFC Fight Card")}</h2>
+    <section class="my-picks ufc-my-picks" aria-label="My Picks" data-my-picks hidden>
+      <div class="my-picks-heading"><h3>My Picks</h3></div>
+      <div class="my-picks-content"></div>
+    </section>
+    <div class="ufc-fight-list">${sections.map((section) => `
+      <section class="ufc-card-section">
+        <h3 class="ufc-card-section-title">${section.label}</h3>
+        <div class="ufc-card-section-fights">${section.fights.map((fight) => {
+      const completed = Boolean(fight.status?.type?.completed);
+      const competitors = [...(fight.competitors ?? [])].sort((left, right) => (left.order ?? 0) - (right.order ?? 0));
+      const weightClass = fight.type?.abbreviation || fight.type?.text || "Weight class not listed";
+      const winner = competitors.find((fighter) => fighter.winner);
+      return `<div class="ufc-fight" data-fight-id="${cleanText(fight.id)}" data-fight-completed="${Boolean(fight.status?.type?.completed)}" data-fight-live="${fight.status?.type?.state === "in"}" data-fight-winner-id="${cleanText(winner?.athlete?.id ?? winner?.id ?? "")}" data-fight-winner-name="${cleanText(winner?.athlete?.displayName ?? winner?.athlete?.fullName ?? "")}" aria-label="${cleanText(`${weightClass} fight matchup`)}">
+        <span class="ufc-weight-class">${cleanText(weightClass)}</span>
+        ${competitors.slice(0, 2).map((fighter, index) => renderUFCFighter(fighter, event, index, completed, fight.id)).join("")}
+        <div class="ufc-fight-center">
+          <span class="ufc-versus">VS</span>
+          ${completed ? `<span class="ufc-fight-result">${fighterResultLabel(competitors)}</span>` : ""}
+        </div>
+        <div class="ufc-fight-markets">
+          <section class="ufc-option-market"><span class="ufc-market-title">Total rounds</span><div class="ufc-market-options"><div class="ufc-market-option" data-rounds-odds="over"><button type="button" class="ufc-odds-pick" data-pick-action="add-ufc-pick" data-ufc-market="rounds-over" data-ufc-pick-label="Total rounds" data-ufc-selection="Over" data-fight-odds="rounds-over" aria-pressed="false" disabled>Over Loading...</button></div><div class="ufc-market-option" data-rounds-odds="under"><button type="button" class="ufc-odds-pick" data-pick-action="add-ufc-pick" data-ufc-market="rounds-under" data-ufc-pick-label="Total rounds" data-ufc-selection="Under" data-fight-odds="rounds-under" aria-pressed="false" disabled>Under Loading...</button></div></div><span class="ufc-market-detail" data-fight-market-fallback="rounds" hidden>Not listed</span></section>
+          <section class="ufc-option-market"><span class="ufc-market-title">Fight goes distance</span><div class="ufc-market-options"><div class="ufc-market-option" data-distance-odds="yes"><button type="button" class="ufc-odds-pick" data-pick-action="add-ufc-pick" data-ufc-market="distance-yes" data-ufc-pick-label="Fight goes the distance" data-ufc-selection="Yes" data-fight-odds="distance-yes" aria-pressed="false" disabled>Yes Loading...</button></div><div class="ufc-market-option" data-distance-odds="no"><button type="button" class="ufc-odds-pick" data-pick-action="add-ufc-pick" data-ufc-market="distance-no" data-ufc-pick-label="Fight goes the distance" data-ufc-selection="No" data-fight-odds="distance-no" aria-pressed="false" disabled>No Loading...</button></div></div><span class="ufc-market-detail" data-fight-market-fallback="distance" hidden>Not listed</span></section>
+          <span class="ufc-odds-provider" data-fight-odds="provider"></span>
+        </div>
+        <div class="ufc-fight-saved-picks" data-fight-picks="${cleanText(fight.id)}" hidden></div>
+      </div>
+    `}).join("")}</div>
+      </section>
+    `).join("")}</div>
+    <p class="ufc-data-status" data-ufc-data-status role="status" hidden></p>`;
+  }
   const { home, away } = getCompetitors(event);
   const periodColumns = getPeriodColumns([away, home], sportKey);
   return `<table class="score-table" aria-label="${cleanText(`${SPORTS[sportKey].label} scoreboard`)}">
     <thead><tr><th scope="col">TEAM</th>${periodColumns.map((period) => `<th scope="col">${cleanText(period)}</th>`).join("")}<th scope="col" class="score-total">T</th></tr></thead>
     <tbody>${renderScoreRow(away, periodColumns, true, sportKey, periodScoresLoading)}${renderScoreRow(home, periodColumns, false, sportKey, periodScoresLoading)}</tbody>
   </table>`;
+}
+
+function fighterResultLabel(competitors) {
+  const winner = competitors.find((fighter) => fighter.winner);
+  return winner ? `${winner.athlete?.displayName || winner.athlete?.fullName || "Winner"} won` : "Fight complete";
+}
+
+function renderUFCFighter(fighter, event, index, completed, fightId) {
+  const athlete = fighter.athlete ?? {};
+  const fighterId = String(athlete.id ?? fighter.id ?? "");
+  const name = athlete.displayName || athlete.fullName || "Fighter";
+  const record = fighter.records?.find((item) => item.type === "total")?.summary ?? "Record not listed";
+  const country = athlete.flag?.alt || athlete.citizenship || "Country not listed";
+  const countryFlag = athlete.flag?.href;
+  const result = fighter.winner ? "WIN" : completed ? "LOSS" : "";
+  const initials = name.split(/\s+/).slice(0, 2).map((part) => part[0] ?? "").join("");
+  return `<section class="ufc-fighter ufc-fighter-${index === 0 ? "left" : "right"}" data-fighter-id="${cleanText(fighterId)}">
+    <div class="ufc-fighter-photo-wrap">
+      <span class="ufc-fighter-photo-placeholder" data-fighter-placeholder>${cleanText(initials)}</span>
+      <img class="ufc-fighter-photo" data-fighter-photo alt="" loading="eager" hidden>
+    </div>
+    <h3 class="ufc-fighter-name" data-fighter-field="name">${cleanText(name)}</h3>
+    <p class="ufc-fighter-rank" data-fighter-field="rank">Loading rank…</p>
+    <span class="ufc-fighter-record" data-fighter-field="record">${cleanText(record)}</span>
+    <p class="ufc-fighter-country">
+      <img data-fighter-flag alt="" loading="lazy"${countryFlag ? ` src="${cleanText(countryFlag)}"` : " hidden"}>
+      <span data-fighter-field="country">${cleanText(country)}</span>
+    </p>
+    <dl class="ufc-fighter-stats">
+      <div><dt>Age</dt><dd data-fighter-field="age">Loading…</dd></div>
+      <div><dt>Height</dt><dd data-fighter-field="height">Loading…</dd></div>
+      <div><dt>Reach</dt><dd data-fighter-field="reach">Loading…</dd></div>
+      <div><dt>Stance</dt><dd data-fighter-field="stance">Loading…</dd></div>
+      <div><dt>(T)KO</dt><dd data-fighter-field="koRecord">Loading…</dd></div>
+      <div><dt>SUB</dt><dd data-fighter-field="subRecord">Loading…</dd></div>
+    </dl>
+    <dl class="ufc-fighter-betting" aria-label="${cleanText(`${name} betting odds`)}">
+      <div><dt>Moneyline</dt><dd>${renderUFCOddsPick(fighter, fightId, "moneyline", "Moneyline", name)}</dd></div>
+      <div><dt>By KO/TKO/DQ</dt><dd>${renderUFCOddsPick(fighter, fightId, "ko", "By KO/TKO/DQ", `${name} by KO/TKO/DQ`)}</dd></div>
+      <div><dt>By Submiss.</dt><dd>${renderUFCOddsPick(fighter, fightId, "submission", "By submission", `${name} by submission`)}</dd></div>
+      <div><dt>By points</dt><dd>${renderUFCOddsPick(fighter, fightId, "points", "By points", `${name} by points`)}</dd></div>
+    </dl>
+    ${result ? `<span class="ufc-fighter-result">${result}</span>` : ""}
+  </section>`;
+}
+
+function fetchUFCFighterProfile(fighterId) {
+  const key = String(fighterId);
+  if (!ufcFighterProfileCache.has(key)) {
+    const request = fetch(`${BASKETBALL_STATS_API_ROOT}/sports/mma/ufc/athletes/${encodeURIComponent(key)}`, {
+      headers: { Accept: "application/json" },
+    }).then((response) => {
+      if (!response.ok) throw new Error(`Fighter profile returned HTTP ${response.status}`);
+      return response.json();
+    }).then((data) => {
+      if (!data.athlete) throw new Error("Fighter profile did not include athlete details");
+      return data.athlete;
+    });
+    ufcFighterProfileCache.set(key, request);
+    request.catch(() => ufcFighterProfileCache.delete(key));
+  }
+  return ufcFighterProfileCache.get(key);
+}
+
+function fetchUFCFightOdds(eventId, fightId) {
+  const key = `${eventId}:${fightId}`;
+  if (!ufcFightOddsCache.has(key)) {
+    const url = `${UFC_CORE_API_ROOT}/events/${encodeURIComponent(eventId)}/competitions/${encodeURIComponent(fightId)}/odds/100?lang=en&region=us`;
+    const request = fetch(url, { headers: { Accept: "application/json" } }).then(async (response) => {
+      if (response.status === 404) return null;
+      if (!response.ok) throw new Error(`Fight odds returned HTTP ${response.status}`);
+      const odds = await response.json();
+      const propUrl = `${UFC_CORE_API_ROOT}/events/${encodeURIComponent(eventId)}/competitions/${encodeURIComponent(fightId)}/odds/100/propBets?lang=en&region=us`;
+      const propResult = await fetch(propUrl, { headers: { Accept: "application/json" } }).then(async (propResponse) => {
+        if (propResponse.status === 404) return { status: "fulfilled", value: [] };
+        if (!propResponse.ok) throw new Error(`Fight proposition odds returned HTTP ${propResponse.status}`);
+        const propData = await propResponse.json();
+        return {
+          status: "fulfilled",
+          value: (propData.items ?? []).filter((item) => /go the distance/i.test(item.type?.name ?? "")),
+        };
+      }).catch((reason) => ({ status: "rejected", reason }));
+      return {
+        odds,
+        distanceOdds: propResult.status === "fulfilled" ? propResult.value : [],
+        distanceOddsError: propResult.status === "rejected" ? propResult.reason.message : "",
+      };
+    });
+    ufcFightOddsCache.set(key, request);
+    request.then(
+      (odds) => {
+        if (odds === null && ufcFightOddsCache.get(key) === request) ufcFightOddsCache.delete(key);
+      },
+      () => {
+        if (ufcFightOddsCache.get(key) === request) ufcFightOddsCache.delete(key);
+      },
+    );
+  }
+  return ufcFightOddsCache.get(key);
+}
+
+function formatUFCOdds(value) {
+  if (value == null || value === "") return "Not listed";
+  if (typeof value === "object") {
+    return String(value.alternateDisplayValue ?? value.american ?? value.value ?? "Not listed");
+  }
+  return String(value);
+}
+
+function getUFCFighterOdds(odds, fighter) {
+  const fighterId = String(fighter.athlete?.id ?? fighter.id ?? "");
+  const athleteOdds = ["homeAthleteOdds", "awayAthleteOdds"].find((side) => {
+    const reference = odds[side]?.athlete?.$ref ?? "";
+    return reference.match(/athletes\/(\d+)/)?.[1] === fighterId;
+  });
+  const fallbackSide = Number(fighter.order) === 1 ? "homeAthleteOdds" : Number(fighter.order) === 2 ? "awayAthleteOdds" : "";
+  const current = odds[athleteOdds ?? fallbackSide]?.current ?? odds[athleteOdds ?? fallbackSide] ?? {};
+  const method = current.victoryMethod ?? {};
+  return {
+    moneyline: formatUFCOdds(current.moneyLine),
+    ko: formatUFCOdds(method.koTkoDq),
+    submission: formatUFCOdds(method.submission),
+    points: formatUFCOdds(method.points),
+  };
+}
+
+function renderUFCOddsPick(fighter, fightId, market, label, selection) {
+  const fighterId = String(fighter.athlete?.id ?? fighter.id ?? "");
+  const fighterName = fighter.athlete?.displayName || fighter.athlete?.fullName || "Fighter";
+  return `<button type="button" class="ufc-odds-pick" data-pick-action="add-ufc-pick" data-fight-id="${cleanText(fightId)}" data-ufc-market="${market}" data-ufc-pick-label="${cleanText(label)}" data-ufc-selection="${cleanText(selection)}" data-ufc-fighter-id="${cleanText(fighterId)}" data-ufc-fighter-name="${cleanText(fighterName)}" data-fighter-odds="${market}" aria-pressed="false" disabled>Loading...</button>`;
+}
+
+function updateUFCFighterOdds(panel, odds, fighter) {
+  const values = odds ? getUFCFighterOdds(odds, fighter) : {};
+  for (const field of ["moneyline", "ko", "submission", "points"]) {
+    const element = panel.querySelector(`[data-fighter-odds="${field}"]`);
+    if (!element) continue;
+    const value = values[field] ?? "Not listed";
+    element.textContent = value;
+    element.dataset.ufcOdds = value;
+    element.disabled = value === "Not listed";
+  }
+}
+
+function updateUFCFightPickOdds(fightPanel, field, value, rounds) {
+  const element = fightPanel.querySelector(`[data-fight-odds="${field}"]`);
+  if (!element) return;
+  const isRoundsMarket = field.startsWith("rounds-");
+  if (field.startsWith("rounds-")) {
+    const baseSelection = element.dataset.ufcBaseSelection || element.dataset.ufcSelection;
+    element.dataset.ufcBaseSelection = baseSelection;
+    element.dataset.ufcSelection = `${baseSelection} ${rounds} rounds`;
+  }
+  const selection = isRoundsMarket
+    ? `${element.dataset.ufcBaseSelection === "Over" ? "O" : "U"}${rounds}`
+    : element.dataset.ufcSelection;
+  element.textContent = value === "Not listed" ? value : `${selection} ${value}`;
+  element.dataset.ufcOdds = value;
+  element.disabled = value === "Not listed";
+}
+
+function updateUFCFightMarkets(fightPanel, result) {
+  const odds = result?.odds;
+  const current = odds?.current ?? {};
+  const values = { provider: odds?.provider?.name ? `Odds by ${odds.provider.name}` : "" };
+  for (const [field, value] of Object.entries(values)) {
+    const element = fightPanel.querySelector(`[data-fight-odds="${field}"]`);
+    if (element) element.textContent = value;
+  }
+  const rounds = odds?.overUnder == null ? "Not listed" : String(odds.overUnder);
+  updateUFCFightPickOdds(fightPanel, "rounds-over", rounds === "Not listed" ? "Not listed" : formatUFCOdds(current.over), rounds);
+  updateUFCFightPickOdds(fightPanel, "rounds-under", rounds === "Not listed" ? "Not listed" : formatUFCOdds(current.under), rounds);
+  updateUFCFightPickOdds(fightPanel, "distance-yes", formatUFCOdds(result?.distanceOdds?.[0]?.odds?.american?.value));
+  updateUFCFightPickOdds(fightPanel, "distance-no", formatUFCOdds(result?.distanceOdds?.[1]?.odds?.american?.value));
+  const roundsAvailable = rounds !== "Not listed"
+    && [current.over, current.under].some((value) => formatUFCOdds(value) !== "Not listed");
+  const roundsFallback = fightPanel.querySelector('[data-fight-market-fallback="rounds"]');
+  for (const side of ["over", "under"]) {
+    const option = fightPanel.querySelector(`[data-rounds-odds="${side}"]`);
+    const button = option?.querySelector(".ufc-odds-pick");
+    if (option) option.hidden = !button || button.dataset.ufcOdds === "Not listed";
+  }
+  if (roundsFallback) roundsFallback.hidden = roundsAvailable;
+  const distanceAvailable = ["distance-yes", "distance-no"].some((field) => {
+    const value = fightPanel.querySelector(`[data-fight-odds="${field}"]`)?.dataset.ufcOdds;
+    return Boolean(value && value !== "Not listed");
+  });
+  for (const side of ["yes", "no"]) {
+    const option = fightPanel.querySelector(`[data-distance-odds="${side}"]`);
+    const button = option?.querySelector(".ufc-odds-pick");
+    if (option) option.hidden = !button || button.dataset.ufcOdds === "Not listed";
+  }
+  const distanceFallback = fightPanel.querySelector('[data-fight-market-fallback="distance"]');
+  if (distanceFallback) distanceFallback.hidden = distanceAvailable;
+}
+
+function fetchUFCRankings() {
+  if (!ufcRankingsRequest) {
+    ufcRankingsRequest = fetch(`${API_ROOT}/mma/ufc/rankings`, { headers: { Accept: "application/json" } })
+      .then((response) => {
+        if (!response.ok) throw new Error(`UFC rankings returned HTTP ${response.status}`);
+        return response.json();
+      }).then((data) => {
+        const rankingsByFighter = new Map();
+        for (const ranking of data.rankings ?? []) {
+          if (!ranking.weightClass?.id || String(ranking.type ?? "").endsWith("-champions")) continue;
+          for (const entry of ranking.ranks ?? []) {
+            const fighterId = String(entry.athlete?.id ?? "");
+            if (fighterId && entry.current != null) {
+              rankingsByFighter.set(fighterId, {
+                weightClassId: String(ranking.weightClass.id),
+                rank: String(entry.current),
+              });
+            }
+          }
+        }
+        return rankingsByFighter;
+      });
+    ufcRankingsRequest.catch(() => { ufcRankingsRequest = null; });
+  }
+  return ufcRankingsRequest;
+}
+
+function setUFCFighterImage(panel, selector, placeholderSelector, url) {
+  const image = panel.querySelector(selector);
+  const placeholder = panel.querySelector(placeholderSelector);
+  if (!image || !placeholder || !url) return;
+  image.addEventListener("error", () => {
+    image.hidden = true;
+    placeholder.hidden = false;
+  }, { once: true });
+  image.addEventListener("load", () => {
+    image.hidden = false;
+    placeholder.hidden = true;
+  }, { once: true });
+  image.src = url;
+  if (image.complete) {
+    const loaded = image.naturalWidth > 0;
+    image.hidden = !loaded;
+    placeholder.hidden = loaded;
+  }
+}
+
+function updateUFCFighterPanel(panel, fighter, profile, rankings, rankingsAvailable) {
+  const athlete = profile ?? fighter.athlete ?? {};
+  const fighterRecords = athlete.statsSummary?.statistics ?? [];
+  const fighterId = String(athlete.id ?? fighter.id ?? "");
+  const rank = rankings.get(fighterId);
+  const weightClassId = String(athlete.weightClass?.id ?? "");
+  const values = {
+    name: athlete.displayName || athlete.fullName || "Fighter",
+    rank: !rankingsAvailable ? "Unavailable" : !rank ? "Unranked" : rank.weightClassId === weightClassId ? `#${rank.rank}` : "Not ranked in this division",
+    record: fighter.records?.find((item) => item.type === "total")?.summary || "Record not listed",
+    country: athlete.citizenship || athlete.citizenshipCountry?.name || fighter.athlete?.flag?.alt || "Country not listed",
+    age: athlete.age == null ? "Not listed" : String(athlete.age),
+    height: athlete.displayHeight || "Not listed",
+    reach: athlete.displayReach || "Not listed",
+    stance: athlete.stance?.text || "Not listed",
+    koRecord: fighterRecords.find((statistic) => statistic.type === "tkos-tkolosses")?.displayValue || "Not listed",
+    subRecord: fighterRecords.find((statistic) => statistic.type === "submissions-submissionlosses")?.displayValue || "Not listed",
+  };
+  for (const [field, value] of Object.entries(values)) {
+    const element = panel.querySelector(`[data-fighter-field="${field}"]`);
+    if (element) element.textContent = value;
+  }
+  const headshot = athlete.headshot?.href
+    || `https://a.espncdn.com/i/headshots/mma/players/full/${encodeURIComponent(fighterId)}.png`;
+  setUFCFighterImage(panel, "[data-fighter-photo]", "[data-fighter-placeholder]", headshot);
+  const flag = panel.querySelector("[data-fighter-flag]");
+  if (flag && athlete.flag?.href) {
+    flag.hidden = false;
+    flag.src = athlete.flag.href;
+  }
+}
+
+async function loadUFCFighterDetails(games) {
+  const ufcGames = games.filter(({ sportKey }) => sportKey === "UFC");
+  if (!ufcGames.length) return;
+  const profilesById = new Map();
+  const fights = [];
+  for (const { event } of ufcGames) {
+    const card = [...elements.scoreList.querySelectorAll(".game-card")].find((item) =>
+      item.dataset.sport === "UFC" && item.dataset.eventId === event.id);
+    for (const fight of event.competitions ?? []) {
+      fights.push({ event, fight });
+      for (const fighter of fight.competitors ?? []) {
+        const fighterId = String(fighter.athlete?.id ?? fighter.id ?? "");
+        if (!fighterId) continue;
+        profilesById.set(fighterId, fighter);
+        const panel = [...(card?.querySelectorAll(".ufc-fighter") ?? [])]
+          .find((item) => item.dataset.fighterId === fighterId);
+        if (panel) {
+          setUFCFighterImage(
+            panel,
+            "[data-fighter-photo]",
+            "[data-fighter-placeholder]",
+            `https://a.espncdn.com/i/headshots/mma/players/full/${encodeURIComponent(fighterId)}.png`,
+          );
+        }
+      }
+    }
+  }
+  const [rankingsResult, profileResults, oddsResults] = await Promise.all([
+    fetchUFCRankings().then((rankings) => ({ status: "fulfilled", value: rankings }))
+      .catch((reason) => ({ status: "rejected", reason })),
+    Promise.all([...profilesById.keys()].map((fighterId) => fetchUFCFighterProfile(fighterId)
+      .then((profile) => ({ status: "fulfilled", value: profile }))
+      .catch((reason) => ({ status: "rejected", reason })))),
+    Promise.all(fights.map(({ event, fight }) => fetchUFCFightOdds(event.id, fight.id)
+      .then((odds) => ({ status: "fulfilled", value: odds }))
+      .catch((reason) => ({ status: "rejected", reason })))),
+  ]);
+  const rankings = rankingsResult.status === "fulfilled" ? rankingsResult.value : new Map();
+  const profileResultsById = new Map([...profilesById.keys()].map((fighterId, index) =>
+    [fighterId, profileResults[index]]));
+  const oddsResultsByFightId = new Map(fights.map(({ event, fight }, index) =>
+    [`${event.id}:${fight.id}`, oddsResults[index]]));
+  for (const { event } of ufcGames) {
+    const card = [...elements.scoreList.querySelectorAll(".game-card")].find((item) =>
+      item.dataset.sport === "UFC" && item.dataset.eventId === event.id);
+    if (!card) continue;
+    const errors = [];
+    if (rankingsResult.status === "rejected") errors.push(`Rankings unavailable: ${rankingsResult.reason.message}`);
+    for (const fight of event.competitions ?? []) {
+      const fightPanel = [...card.querySelectorAll(".ufc-fight")].find((item) =>
+        item.dataset.fightId === fight.id);
+      const fightOddsResult = oddsResultsByFightId.get(`${event.id}:${fight.id}`);
+      if (fightPanel) {
+        if (fightOddsResult?.status === "fulfilled") {
+          updateUFCFightMarkets(fightPanel, fightOddsResult.value);
+          if (fightOddsResult.value?.distanceOddsError) {
+            errors.push(`Fight distance odds unavailable: ${fightOddsResult.value.distanceOddsError}`);
+          }
+        } else {
+          updateUFCFightMarkets(fightPanel, null);
+          if (fightOddsResult?.status === "rejected") {
+            errors.push(`${fight.competitors?.map((fighter) => fighter.athlete?.displayName || fighter.fullName || "Fighter").join(" vs ")} odds unavailable: ${fightOddsResult.reason.message}`);
+          }
+        }
+      }
+      for (const fighter of fight.competitors ?? []) {
+        const fighterId = String(fighter.athlete?.id ?? fighter.id ?? "");
+        const panel = [...card.querySelectorAll(".ufc-fighter")].find((item) => item.dataset.fighterId === fighterId);
+        if (!panel) continue;
+        updateUFCFighterOdds(panel, fightOddsResult?.status === "fulfilled" ? fightOddsResult.value?.odds : null, fighter);
+        const result = profileResultsById.get(fighterId);
+        if (result?.status === "fulfilled") {
+          updateUFCFighterPanel(panel, fighter, result.value, rankings, rankingsResult.status === "fulfilled");
+        } else {
+          updateUFCFighterPanel(panel, fighter, null, rankings, rankingsResult.status === "fulfilled");
+          for (const field of ["age", "height", "reach", "stance", "koRecord", "subRecord", "rank"]) {
+            const element = panel.querySelector(`[data-fighter-field="${field}"]`);
+            if (element) element.textContent = "Unavailable";
+          }
+          errors.push(`${fighter.athlete?.displayName || "Fighter"} details unavailable: ${result?.reason?.message ?? "No fighter ID"}`);
+        }
+      }
+    }
+    const status = card.querySelector("[data-ufc-data-status]");
+    if (status && errors.length) {
+      status.textContent = errors.join(" · ");
+      status.hidden = false;
+    }
+  }
 }
 
 function renderEvent(event, sportKey, oddsLoading = false, oddsOverride, periodScoresLoading = false) {
@@ -1269,21 +1686,21 @@ function renderEvent(event, sportKey, oddsLoading = false, oddsOverride, periodS
   const lines = getStructuredBettingLines(event, oddsOverride);
   const competitionStatus = getCompetition(event).status ?? {};
   const eventStatus = event.status ?? {};
-  const showStats = sportKey !== "Golf";
+  const showStats = !["Golf", "UFC"].includes(sportKey);
   return `<article class="game-card" data-event-id="${cleanText(event.id)}" data-event-date="${eventDateKey}" data-sport="${cleanText(sportKey)}" data-upcoming="${isUpcoming}" data-event-start="${eventTime}" data-season="${season}" data-completed="${status.completed}" data-live="${status.isLive}" data-game-period="${cleanText(competitionStatus.period ?? eventStatus.period ?? "")}" data-game-clock="${cleanText(competitionStatus.displayClock ?? eventStatus.displayClock ?? "")}" data-home-id="${cleanText(lines.homeId)}" data-home-name="${cleanText(lines.homeName)}" data-away-id="${cleanText(lines.awayId)}" data-away-name="${cleanText(lines.awayName)}" data-home-spread="${cleanText(lines.homeSpread)}" data-away-spread="${cleanText(lines.awaySpread)}" data-total="${cleanText(lines.total)}">
     <div class="game-topline">
       <div class="game-schedule">
         ${status.isLive
           ? renderLiveGameIndicator(event, sportKey)
           : `<span class="game-status ${status.className}">${cleanText(formatGameTime(event))}</span>`}
-        <span class="game-time">${cleanText(sportKey)}</span>
+        ${sportKey !== "UFC" ? `<span class="game-time">${cleanText(sportKey)}</span>` : ""}
       </div>
       <span class="game-broadcast"><span class="meta-label">TV</span> ${cleanText(broadcast || "Not listed")}</span>
     </div>
-    <div class="score-table-wrap">
+    <div class="score-table-wrap${sportKey === "UFC" ? " ufc-score-wrap" : ""}">
       ${renderScoreTable(event, sportKey, periodScoresLoading)}
     </div>
-    ${state.day === "today" ? `<div class="betting-lines">
+    ${state.day === "today" && sportKey !== "UFC" ? `<div class="betting-lines">
       <span class="meta-item" data-odds-item="spread"${!odds.spread && !oddsLoading ? " hidden" : ""}><span class="meta-label">Spread</span><span class="meta-value" data-odds-field="spread">${cleanText(odds.spread || (oddsLoading ? "Loading…" : "Not available"))}</span></span>
       <span class="meta-item" data-odds-item="total"${!odds.total && !oddsLoading ? " hidden" : ""}><span class="meta-label">O/U</span><span class="meta-value" data-odds-field="total">${cleanText(odds.total || (oddsLoading ? "Loading…" : "Not available"))}</span></span>
       <div class="my-pick-actions">
@@ -1291,10 +1708,10 @@ function renderEvent(event, sportKey, oddsLoading = false, oddsOverride, periodS
         <button type="button" class="my-pick-add" data-pick-action="add-total">+ O/U</button>
       </div>
     </div>` : ""}
-    <section class="my-picks" aria-label="My Picks" data-my-picks hidden>
+    ${sportKey !== "UFC" ? `<section class="my-picks" aria-label="My Picks" data-my-picks hidden>
       <div class="my-picks-heading"><h3>My Picks</h3></div>
       <div class="my-picks-content"></div>
-    </section>
+    </section>` : ""}
     ${showStats ? `<details class="game-details" data-details-id="${cleanText(id)}">
       <summary>Game &amp; player stats</summary>
       <div class="details-content"><div class="stats-loading"><span class="loader"></span>Loading game stats…</div></div>
@@ -2485,28 +2902,12 @@ function tabsForSelection(tab) {
   return [tab];
 }
 
-function updateDateSwitchLabels() {
-  const labels = state.tab === "My Teams"
-    ? ["Past", "Today+"]
-    : state.tab === "NFL" || state.tab === "Golf"
-      ? ["Last Week", "This Week"]
-      : ["Yesterday", "Today"];
-  const dateSwitch = document.querySelector(".date-switch");
-  dateSwitch.setAttribute("aria-label", state.tab === "NFL" || state.tab === "Golf"
-    ? "Choose game week"
-    : state.tab === "My Teams" ? "Choose game time range" : "Choose game date");
-  dateSwitch.querySelectorAll("button").forEach((button, index) => {
-    button.textContent = labels[index];
-  });
-}
-
 async function loadScores() {
   const sequence = ++state.refreshSequence;
   const date = getSelectedDate();
   const selectedTabs = tabsForSelection(state.tab);
   elements.conferenceFilters.hidden = getConferenceSportKeys().length === 0;
   loadConferenceOptions();
-  updateDateSwitchLabels();
   elements.scoreList.innerHTML = `<div class="loading-state"><span class="loader"></span><span>Checking the scoreboard…</span></div>`;
   loadCalendarCounts();
   const usesNFLSlate = state.tab === "NFL";
@@ -2539,7 +2940,6 @@ async function loadScores() {
   elements.conferenceFilters.hidden = getConferenceSportKeys().length === 0;
   elements.rankedViewSwitch.hidden = !["NCAAF", "NCAAM", "NCAAW"].includes(state.tab);
   elements.tvChannelFilters.hidden = state.tab === "Golf" || (state.day !== "today" && !state.calendarDate);
-  elements.upcomingViewSwitch.hidden = state.tab === "Golf" || (state.day !== "today" && !state.calendarDate);
   elements.sectionKicker.textContent = formatCentralDateTime();
 
   if (state.tab === "Golf") {
@@ -2554,6 +2954,8 @@ async function loadScores() {
       ? await fetchMyTeamSchedule(sportKey, date)
       : state.tab === "My Teams" && state.day === "yesterday"
         ? await fetchMyTeamResults(sportKey, getCentralDate())
+      : sportKey === "UFC" && !state.calendarDate
+        ? (await fetchScoreboard(sportKey, `${date}-${addCalendarDays(date, 30)}`)).events?.map((event) => ({ event, sportKey })) ?? []
       : sportKey === "NFL" && state.tab === "NFL" && !state.calendarDate
         ? await fetchNFLWeek(state.day)
       : state.calendarDate
@@ -2582,7 +2984,7 @@ async function loadScores() {
       if (getCentralDateKey(games[index].event.date) !== date) games.splice(index, 1);
     }
   }
-  if (state.tab !== "My Teams" && state.tab !== "Golf") {
+  if (getConferenceSportKeys().length) {
     let catalogs = [];
     try {
       catalogs = await getConferenceCatalogs(selectedTabs, date);
@@ -2603,11 +3005,6 @@ async function loadScores() {
   if ((state.day === "today" || state.calendarDate) && isTVChannelFiltered) {
     for (let index = games.length - 1; index >= 0; index -= 1) {
       if (!isSelectedTVGame(games[index].event)) games.splice(index, 1);
-    }
-  }
-  if ((state.day === "today" || state.calendarDate) && state.upcomingView === "upcoming") {
-    for (let index = games.length - 1; index >= 0; index -= 1) {
-      if (getStatus(games[index].event).isLive) games.splice(index, 1);
     }
   }
   const sortedGames = games.sort((left, right) => {
@@ -2637,6 +3034,7 @@ async function loadScores() {
     elements.scoreList.innerHTML = state.tab === "My Teams"
       ? renderGamesByDay(sortedGames)
       : sortedGames.map(({ event, sportKey }) => renderEvent(event, sportKey)).join("");
+    if (state.tab === "UFC") loadUFCFighterDetails(sortedGames);
     initializeMyPicks();
     refreshLivePicks();
     if (loadTeamOdds) loadMyTeamOdds(sortedGames);
@@ -3053,8 +3451,12 @@ function isFootballPickCard(card) {
   return ["NFL", "NCAAF"].includes(card.dataset.sport);
 }
 
+function isUFCPickCard(card) {
+  return card.dataset.sport === "UFC";
+}
+
 function supportsPlayerPickLock(card) {
-  return isBasketballPickCard(card) || isFootballPickCard(card);
+  return isBasketballPickCard(card) || isFootballPickCard(card) || isUFCPickCard(card);
 }
 
 function renderGamePickProgress(card, progress) {
@@ -3377,6 +3779,7 @@ function getMarketPickProgress(card, pick) {
 }
 
 function renderLockedMarketPick(card, pick) {
+  if (pick.ufcMarket) return renderUFCPick(card, pick, true);
   const details = getMarketPickProgress(card, pick);
   return `<article class="locked-player-pick">
     <div class="locked-player-pick-heading">
@@ -3387,6 +3790,34 @@ function renderLockedMarketPick(card, pick) {
       </span>
     </div>
     <div class="locked-player-pick-progress">${details.progress}</div>
+  </article>`;
+}
+
+function getUFCPickStatus(card, pick) {
+  const fight = [...card.querySelectorAll(".ufc-fight")].find((item) => item.dataset.fightId === pick.fightId);
+  if (!fight) return "Fight details unavailable";
+  if (fight.dataset.fightCompleted === "true") {
+    if (pick.ufcMarket === "moneyline" && fight.dataset.fightWinnerId) {
+      return String(fight.dataset.fightWinnerId) === String(pick.fighterId) ? "Won" : "Lost";
+    }
+    const winnerName = fight.dataset.fightWinnerName;
+    return winnerName ? `Final · ${winnerName} won` : "Fight complete";
+  }
+  return fight.dataset.fightLive === "true" ? "Fight in progress" : "Not started";
+}
+
+function renderUFCPick(card, pick, locked, { compact = false, actions = true } = {}) {
+  const status = getUFCPickStatus(card, pick);
+  const actionButtons = actions
+    ? `<span class="locked-player-pick-actions">${renderPickLockButton(pick, locked, false, pick.type)}<button type="button" class="pick-remove" data-pick-action="remove-market" data-market-type="${cleanText(pick.type)}" aria-label="Remove ${cleanText(pick.selection)} UFC pick">×</button></span>`
+    : "";
+  return `<article class="ufc-saved-pick${locked ? " is-locked" : ""}${compact ? " is-compact" : ""}">
+    <div class="ufc-saved-pick-main">
+      <strong>${cleanText(pick.selection)}</strong>
+      <span>${cleanText(pick.marketLabel)} · ${cleanText(pick.odds)}</span>
+      <small>${cleanText(status)}</small>
+    </div>
+    ${actionButtons}
   </article>`;
 }
 
@@ -3430,6 +3861,18 @@ function renderMyPicks(card) {
   if (!section || !container) return;
   const picks = getGamePicks(card);
   if (syncSavedPickGame(card, picks)) savePicks();
+  if (isUFCPickCard(card)) {
+    card.querySelectorAll(".ufc-odds-pick").forEach((button) => {
+      const fight = button.closest(".ufc-fight");
+      const fighterPanel = button.closest(".ufc-fighter");
+      const fightId = button.dataset.fightId || fight?.dataset.fightId;
+      const fighterId = button.dataset.ufcFighterId || fighterPanel?.dataset.fighterId || "";
+      const type = `ufc:${fightId}:${button.dataset.ufcMarket}${fighterId ? `:${fighterId}` : ""}`;
+      const selected = picks.markets.some((pick) => pick.type === type);
+      button.classList.toggle("is-picked", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    });
+  }
   const hasSpread = picks.markets.some((pick) => pick.type === "spread");
   const hasTotal = picks.markets.some((pick) => pick.type === "total");
   card.querySelector('[data-pick-action="add-spread"]')?.toggleAttribute("disabled", hasSpread);
@@ -3437,9 +3880,12 @@ function renderMyPicks(card) {
   const summary = card.latestSummary;
   const lockedPicks = supportsPlayerPickLock(card) ? picks.players.filter((pick) => pick.locked) : [];
   const visiblePlayerPicks = supportsPlayerPickLock(card) ? picks.players.filter((pick) => !pick.locked) : picks.players;
-  const lockedMarkets = supportsPlayerPickLock(card) ? picks.markets.filter((pick) => pick.locked) : [];
+  const lockedMarkets = supportsPlayerPickLock(card)
+    ? picks.markets.filter((pick) => pick.locked && !pick.ufcMarket)
+    : [];
   const visibleMarkets = (supportsPlayerPickLock(card) ? picks.markets.filter((pick) => !pick.locked) : picks.markets)
-    .filter((pick) => pick.type !== "spread");
+    .filter((pick) => pick.type !== "spread" && !pick.ufcMarket);
+  const visibleUFCPicks = isUFCPickCard(card) ? picks.markets.filter((pick) => pick.ufcMarket) : [];
   const visibleSpreadPicks = (supportsPlayerPickLock(card) ? picks.markets.filter((pick) => !pick.locked) : picks.markets)
     .filter((pick) => pick.type === "spread");
   const rows = [
@@ -3454,6 +3900,9 @@ function renderMyPicks(card) {
   const lockedCards = allLockedCards.length
     ? `<div class="locked-player-picks">${allLockedCards.join("")}</div>`
     : "";
+  const ufcPicks = visibleUFCPicks.length
+    ? `<div class="ufc-saved-picks">${visibleUFCPicks.map((pick) => renderUFCPick(card, pick, Boolean(pick.locked))).join("")}</div>`
+    : "";
   const spreadCards = visibleSpreadPicks.length
     ? `<div class="spread-pick-cards">${visibleSpreadPicks.map((pick) => renderSpreadPickCard(card, pick)).join("")}</div>`
     : "";
@@ -3463,7 +3912,16 @@ function renderMyPicks(card) {
   </table></div>` : "";
   const error = state.pickStorageError ? `<p class="my-picks-error">${cleanText(state.pickStorageError)}</p>` : "";
   const refreshError = card.pickRefreshError ? `<p class="my-picks-error">${cleanText(card.pickRefreshError)}</p>` : "";
-  container.innerHTML = `${lockedCards}${spreadCards}${tables}${error}${refreshError}`;
+  container.innerHTML = `${ufcPicks}${lockedCards}${spreadCards}${tables}${error}${refreshError}`;
+  if (isUFCPickCard(card)) {
+    card.querySelectorAll("[data-fight-picks]").forEach((fightPicks) => {
+      const fightId = fightPicks.dataset.fightPicks;
+      const fightPickList = visibleUFCPicks.filter((pick) => pick.fightId === fightId);
+      fightPicks.hidden = fightPickList.length === 0;
+      fightPicks.innerHTML = fightPickList.map((pick) =>
+        renderUFCPick(card, pick, Boolean(pick.locked), { compact: true, actions: false })).join("");
+    });
+  }
 }
 
 function initializeMyPicks() {
@@ -3502,6 +3960,41 @@ function handlePickAction(event) {
   if (!button || !card) return;
   const picks = getGamePicks(card);
   switch (button.dataset.pickAction) {
+    case "add-ufc-pick": {
+      if (!isUFCPickCard(card)) break;
+      const fight = button.closest(".ufc-fight");
+      const fighterPanel = button.closest(".ufc-fighter");
+      const market = button.dataset.ufcMarket;
+      const odds = button.dataset.ufcOdds;
+      if (!fight || !market || !odds || odds === "Not listed") break;
+      const fighterId = button.dataset.ufcFighterId || fighterPanel?.dataset.fighterId || "";
+      const fighterName = button.dataset.ufcFighterName
+        || fighterPanel?.querySelector('[data-fighter-field="name"]')?.textContent
+        || "";
+      const selection = button.dataset.ufcSelection || "";
+      const marketKey = `ufc:${fight.dataset.fightId}:${market}${fighterId ? `:${fighterId}` : ""}`;
+      const type = marketKey;
+      const existingPick = picks.markets.find((pick) => pick.type === type);
+      if (existingPick) {
+        if (existingPick.locked) break;
+        picks.markets = picks.markets.filter((pick) => pick.type !== type);
+        persistAndRenderPicks(card);
+        break;
+      }
+      picks.markets.push({
+        type,
+        ufcMarket: market,
+        fightId: fight.dataset.fightId,
+        fighterId,
+        fighterName,
+        marketLabel: button.dataset.ufcPickLabel,
+        selection,
+        odds,
+      });
+      savePicks();
+      renderMyPicks(card);
+      break;
+    }
     case "toggle-player": {
       const playerId = button.dataset.playerId;
       const position = button.dataset.playerPosition;
@@ -3578,7 +4071,7 @@ function handlePickAction(event) {
     case "remove-market": {
       const pick = picks.markets.find((item) => item.type === button.dataset.marketType);
       if (pick?.locked && supportsPlayerPickLock(card)
-        && !window.confirm(`Are you sure you want to delete the locked ${pick.type === "spread" ? "spread" : "over/under"} pick?`)) break;
+        && !window.confirm(`Are you sure you want to delete the locked ${pick.selection ?? (pick.type === "spread" ? "spread" : "over/under")} pick?`)) break;
       picks.markets = picks.markets.filter((pick) => pick.type !== button.dataset.marketType);
       persistAndRenderPicks(card);
       break;
@@ -4454,6 +4947,33 @@ async function loadEventDetails(details) {
 }
 
 let livePickRefreshInProgress = false;
+async function refreshUFCFightPicks(card) {
+  const scoreboard = await fetchScoreboard("UFC", card.dataset.eventDate);
+  const event = (scoreboard.events ?? []).find((item) => String(item.id) === card.dataset.eventId);
+  if (!event) throw new Error("UFC card was not found on the refreshed scoreboard");
+  let anyLive = false;
+  let allCompleted = event.competitions?.length > 0;
+  for (const fight of event.competitions ?? []) {
+    const panel = [...card.querySelectorAll(".ufc-fight")].find((item) => item.dataset.fightId === String(fight.id));
+    if (!panel) continue;
+    const status = fight.status?.type ?? {};
+    const completed = Boolean(status.completed);
+    const live = status.state === "in";
+    const winner = fight.competitors?.find((competitor) => competitor.winner);
+    panel.dataset.fightCompleted = String(completed);
+    panel.dataset.fightLive = String(live);
+    panel.dataset.fightWinnerId = String(winner?.athlete?.id ?? winner?.id ?? "");
+    panel.dataset.fightWinnerName = winner?.athlete?.displayName || winner?.athlete?.fullName || "";
+    anyLive = anyLive || live;
+    allCompleted = allCompleted && completed;
+  }
+  card.dataset.live = String(anyLive);
+  card.dataset.completed = String(allCompleted);
+  if (anyLive || event.competitions?.some((fight) => fight.status?.type?.completed)) card.dataset.upcoming = "false";
+  card.pickRefreshError = "";
+  renderMyPicks(card);
+}
+
 async function refreshLivePicks() {
   if (livePickRefreshInProgress || document.visibilityState === "hidden") return;
   const isGolfTab = state.tab === "Golf";
@@ -4473,6 +4993,10 @@ async function refreshLivePicks() {
     if (!cards.length) return;
     await Promise.all(cards.map(async (card) => {
       try {
+        if (isUFCPickCard(card)) {
+          await refreshUFCFightPicks(card);
+          return;
+        }
         const summary = await fetchGameSummary(card.dataset.sport, card.dataset.eventId, true);
         card.latestSummary = summary;
         const competition = summary.header?.competitions?.[0];
@@ -4526,8 +5050,6 @@ function setRefreshing(isRefreshing, tab = state.tab) {
       ? "Refreshing Golf leaderboard"
       : `Refreshing ${tab} scores`;
   }
-  elements.refreshButton.classList.toggle("is-refreshing", isRefreshing);
-  elements.refreshButton.disabled = isRefreshing;
   elements.pullIndicator.classList.toggle("visible", isRefreshing);
 }
 
@@ -4578,20 +5100,6 @@ document.querySelectorAll(".golf-tour-filter").forEach((button) => {
   });
 });
 
-document.querySelectorAll(".date-switch button").forEach((button) => {
-  button.addEventListener("click", () => {
-    state.calendarDate = null;
-    state.day = button.dataset.day;
-    document.querySelectorAll(".date-switch button").forEach((dayButton) => {
-      const selected = dayButton === button;
-      dayButton.classList.toggle("selected", selected);
-      dayButton.setAttribute("aria-pressed", String(selected));
-    });
-    renderCalendarGrid();
-    loadScores();
-  });
-});
-
 document.querySelectorAll(".ranked-view-switch button").forEach((button) => {
   button.addEventListener("click", () => {
     state.rankedOnly = !state.rankedOnly;
@@ -4600,20 +5108,6 @@ document.querySelectorAll(".ranked-view-switch button").forEach((button) => {
     loadScores();
   });
 });
-
-document.querySelectorAll(".upcoming-view-switch button").forEach((button) => {
-  button.addEventListener("click", () => {
-    state.upcomingView = button.dataset.upcomingView;
-    document.querySelectorAll(".upcoming-view-switch button").forEach((viewButton) => {
-      const selected = viewButton === button;
-      viewButton.classList.toggle("selected", selected);
-      viewButton.setAttribute("aria-pressed", String(selected));
-    });
-    loadScores();
-  });
-});
-
-elements.refreshButton.addEventListener("click", refreshScores);
 
 function handleSpreadChartControl(control, directionOverride) {
   const card = control.closest(".game-card");
@@ -4627,6 +5121,12 @@ function handleSpreadChartControl(control, directionOverride) {
 }
 
 elements.scoreList.addEventListener("click", (event) => {
+  const fighterOddsTile = event.target.closest(".ufc-fighter-betting > div");
+  if (fighterOddsTile && !event.target.closest(".ufc-odds-pick")) {
+    const oddsButton = fighterOddsTile.querySelector(".ufc-odds-pick");
+    if (oddsButton && !oddsButton.disabled) oddsButton.click();
+    return;
+  }
   const spreadChartControl = event.target.closest("[data-spread-chart-action]");
   if (spreadChartControl) handleSpreadChartControl(spreadChartControl);
   handleGolfPickAction(event);
