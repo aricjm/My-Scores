@@ -128,17 +128,14 @@ h1 span { color: #848d86; }
 .section-title-group .eyebrow { margin-bottom: 4px; }
 .ranked-view-switch {
   display: flex;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: #151916;
+  gap: 8px;
 }
 
 .ranked-view-switch button {
   padding: 8px 13px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #151916;
   color: var(--muted);
   font-size: 12px;
   cursor: pointer;
@@ -146,6 +143,7 @@ h1 span { color: #848d86; }
 
 .ranked-view-switch[hidden] { display: none; }
 .ranked-view-switch button.selected {
+  border-color: #3a4933;
   background: #2b332d;
   color: #f2f5f1;
 }
@@ -230,13 +228,16 @@ h1 span { color: #848d86; }
 .golf-info-item li span { color: var(--muted); font-size: 9px; }
 .golf-leaderboard-scroll { display: block; width: 100%; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; }
 .golf-scorecard-scroll { display: grid; width: 100%; min-width: 0; gap: 7px; }
-.golf-leaderboard { width: 100%; min-width: 740px; border-collapse: collapse; table-layout: auto; font-size: 10px; }
+.golf-leaderboard { width: 100%; min-width: 740px; border-collapse: collapse; table-layout: fixed; font-size: 10px; }
 .golf-leaderboard th, .golf-leaderboard td { padding: 8px 7px; border-bottom: 1px solid rgba(255,255,255,.055); color: #bac3bb; text-align: center; white-space: nowrap; }
 .golf-leaderboard thead th { color: #839087; font-family: var(--mono); font-size: 8px; font-weight: 500; letter-spacing: .35px; }
 .golf-leaderboard tbody th { color: #e3e8e3; font-size: 10px; font-weight: 600; text-align: left; }
 .golf-leaderboard tbody td { font-family: var(--mono); }
 .golf-leaderboard .golf-score-value { color: var(--green); font-weight: 600; }
-.golf-leaderboard .golf-player-row th { min-width: 140px; }
+.golf-leaderboard th:nth-child(2) { width: 170px; }
+.golf-leaderboard thead th:nth-child(2) { text-align: left; }
+.golf-leaderboard .golf-player-row th { min-width: 0; }
+.golf-player-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .golf-player-group.is-starred .golf-player-row > th,
 .golf-player-group.is-starred .golf-player-row > td { background: rgba(182,243,106,.09); }
 .golf-player-group.is-starred .golf-player-row > :first-child { border-left: 2px solid var(--green); }
@@ -577,7 +578,7 @@ footer { display: flex; justify-content: space-between; gap: 12px; margin-top: 3
 .mobile-navigation-accordion-content .ranked-view-switch { margin: 0 0 12px; }
 .mobile-navigation-accordion-content .tabs { flex-wrap: wrap; overflow: visible; margin: 0 0 10px; padding: 0 0 12px; border-bottom-color: rgba(255,255,255,.08); }
 .mobile-navigation-accordion-content .tv-channel-filters, .mobile-navigation-accordion-content .conference-filters { margin: 0 0 12px; }
-.mobile-navigation-accordion-content .my-team-filters { flex-wrap: wrap; overflow: visible; margin: 0 0 8px; }
+.mobile-navigation-accordion-content .my-team-filters { flex-wrap: wrap; overflow: visible; margin: 0 0 12px; padding-bottom: 12px; border-bottom: 1px solid rgba(255,255,255,.08); }
 .navigation-calendar { margin-top: 16px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,.09); }
 .navigation-calendar-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .navigation-calendar-heading h3 { margin: 0; color: #e3e9e3; font-size: 13px; font-weight: 650; }

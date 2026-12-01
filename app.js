@@ -220,6 +220,9 @@ const state = {
   calendarLoadSequence: 0,
   conferenceOptionsSequence: 0,
   rankedOnly: false,
+  liveOnly: true,
+  finalOnly: true,
+  upcomingOnly: true,
   tvChannels: new Set(TV_CHANNEL_KEYS),
   excludedConferences: new Map(),
   myTeamsLeague: "All",
@@ -610,6 +613,7 @@ function applyCalendarGameFilters(games, catalogs = []) {
   if ((state.day === "today" || state.calendarDate) && state.tvChannels.size !== TV_CHANNEL_KEYS.size) {
     filtered = filtered.filter(({ event }) => isSelectedTVGame(event));
   }
+  filtered = filtered.filter(({ event }) => matchesGameStatusFilters(event));
   if (state.rankedOnly && ["NCAAF", "NCAAM", "NCAAW"].includes(state.tab)) {
     filtered = filtered.filter(isRankedGame);
   }
@@ -635,10 +639,16 @@ async function loadCalendarCounts() {
     if (state.tab === "Golf") {
       const { events = [] } = await fetchGolfScoreboard(`${start}-${end}`);
       for (const event of events) {
+        if (!matchesGameStatusFilters(event)) continue;
         const eventStart = getCentralDateKey(event.date);
         const eventEnd = getCentralDateKey(event.endDate || event.date);
         for (const date of dates) {
-          if (date >= eventStart && date <= eventEnd) counts.set(date, counts.get(date) + 1);
+          const liveEventDate = state.liveOnly && !areAllGameStatusFiltersSelected()
+            ? date === getCentralDate()
+            : true;
+          if (date >= eventStart && date <= eventEnd && liveEventDate) {
+            counts.set(date, counts.get(date) + 1);
+          }
         }
       }
     } else if (state.tab === "My Teams") {
@@ -1090,6 +1100,33 @@ function getStatus(event) {
     isLive: inProgress,
     completed,
   };
+}
+
+function isUpcomingGame(event) {
+  const { completed, isLive } = getStatus(event);
+  const eventTime = new Date(event.date).getTime();
+  return !completed && !isLive && Number.isFinite(eventTime) && eventTime > Date.now();
+}
+
+function areAllGameStatusFiltersSelected() {
+  return state.liveOnly && state.finalOnly && state.upcomingOnly;
+}
+
+function matchesGameStatusFilters(event) {
+  if (areAllGameStatusFiltersSelected()) return true;
+  const { completed, isLive } = getStatus(event);
+  return (state.liveOnly && isLive)
+    || (state.finalOnly && completed)
+    || (state.upcomingOnly && isUpcomingGame(event));
+}
+
+function getSingleSelectedGameStatusFilter() {
+  const selected = [
+    ["live", state.liveOnly],
+    ["final", state.finalOnly],
+    ["upcoming", state.upcomingOnly],
+  ].filter(([, isSelected]) => isSelected);
+  return selected.length === 1 ? selected[0][0] : null;
 }
 
 function getLiveGameClock(event, sportKey) {
@@ -1680,7 +1717,7 @@ function renderEvent(event, sportKey, oddsLoading = false, oddsOverride, periodS
   const broadcast = getBroadcast(event);
   const id = `${sportKey}-${event.id}`;
   const eventTime = new Date(event.date).getTime();
-  const isUpcoming = !status.completed && !status.isLive && Number.isFinite(eventTime) && eventTime > Date.now();
+  const isUpcoming = isUpcomingGame(event);
   const eventDateKey = getCentralDateKey(event.date) || getCentralDate();
   const season = getScheduleSeason(sportKey, eventDateKey);
   const lines = getStructuredBettingLines(event, oddsOverride);
@@ -2278,7 +2315,7 @@ function renderGolfTournament(event, metadata, metadataError = "", tourLabel = "
     return `<tbody class="golf-player-group${isPicked ? " is-starred" : ""}" data-golf-player-id="${cleanText(playerId)}">
       <tr class="golf-player-row">
         <td>${cleanText(position)}</td>
-        <th scope="row"><span class="player-pick-cell">${cleanText(name)}<button type="button" class="player-star-button golf-player-star${isPicked ? " is-picked" : ""}" data-golf-pick-action="toggle-player" data-player-id="${cleanText(playerId)}" data-player-name="${cleanText(name)}" aria-label="${isPicked ? "Remove" : "Add"} ${cleanText(name)} ${isPicked ? "from" : "to"} My Picks" aria-pressed="${isPicked}">${isPicked ? "★" : "☆"}</button></span></th>
+        <th scope="row"><span class="player-pick-cell"><span class="golf-player-name" title="${cleanText(name)}">${cleanText(name)}</span><button type="button" class="player-star-button golf-player-star${isPicked ? " is-picked" : ""}" data-golf-pick-action="toggle-player" data-player-id="${cleanText(playerId)}" data-player-name="${cleanText(name)}" aria-label="${isPicked ? "Remove" : "Add"} ${cleanText(name)} ${isPicked ? "from" : "to"} My Picks" aria-pressed="${isPicked}">${isPicked ? "★" : "☆"}</button></span></th>
         <td class="golf-score-value">${cleanText(formatGolfScore(competitor.score))}</td>
         ${roundScores}<td>${roundTotal || "—"}</td>
         ${completed ? `<td data-golf-earning-player-id="${cleanText(playerId)}">Loading…</td>` : ""}
@@ -2630,6 +2667,7 @@ async function loadGolfScores(sequence) {
   try {
     const scoreboard = await fetchGolfScoreboard(`${start}-${end}`);
     const events = (scoreboard.events ?? []).filter((event) => {
+      if (!matchesGameStatusFilters(event)) return false;
       const eventStart = getCentralDateKey(event.date);
       const eventEnd = getCentralDateKey(event.endDate || event.date);
       return state.calendarDate
@@ -2638,7 +2676,24 @@ async function loadGolfScores(sequence) {
     }).sort((left, right) => new Date(left.date) - new Date(right.date));
     if (sequence !== state.refreshSequence) return;
     if (!events.length) {
-      elements.scoreList.innerHTML = `<div class="empty-state"><strong>No tournament this week</strong><p>No ${cleanText(tour.label)} event is scheduled between ${cleanText(formatGolfTournamentDate(`${start.slice(0, 4)}-${start.slice(4, 6)}-${start.slice(6, 8)}`))} and ${cleanText(formatGolfTournamentDate(`${end.slice(0, 4)}-${end.slice(4, 6)}-${end.slice(6, 8)}`))}.</p></div>`;
+      const selectedStatus = getSingleSelectedGameStatusFilter();
+      const emptyTitle = selectedStatus === "live"
+        ? "No live tournament"
+        : selectedStatus === "final"
+          ? "No completed tournament"
+          : selectedStatus === "upcoming"
+            ? "No upcoming tournament"
+            : areAllGameStatusFiltersSelected() ? "No tournament this week" : "No matching tournaments";
+      const emptyMessage = selectedStatus === "live"
+        ? `No ${tour.label} tournament is live right now.`
+        : selectedStatus === "final"
+          ? `No completed ${tour.label} tournament is listed for this date.`
+          : selectedStatus === "upcoming"
+            ? `No upcoming ${tour.label} tournament is listed for this date.`
+            : areAllGameStatusFiltersSelected()
+              ? `No ${tour.label} event is scheduled between ${formatGolfTournamentDate(`${start.slice(0, 4)}-${start.slice(4, 6)}-${start.slice(6, 8)}`)} and ${formatGolfTournamentDate(`${end.slice(0, 4)}-${end.slice(4, 6)}-${end.slice(6, 8)}`)}.`
+              : "No tournaments match the selected game statuses.";
+      elements.scoreList.innerHTML = `<div class="empty-state"><strong>${cleanText(emptyTitle)}</strong><p>${cleanText(emptyMessage)}</p></div>`;
       return;
     }
     const tournamentDetails = await Promise.all(events.map(async (event) => {
@@ -2938,7 +2993,9 @@ async function loadScores() {
   elements.myTeamFilters.hidden = state.tab !== "My Teams";
   elements.golfTourFilters.hidden = state.tab !== "Golf";
   elements.conferenceFilters.hidden = getConferenceSportKeys().length === 0;
-  elements.rankedViewSwitch.hidden = !["NCAAF", "NCAAM", "NCAAW"].includes(state.tab);
+  elements.rankedViewSwitch.hidden = false;
+  const rankedViewButton = elements.rankedViewSwitch.querySelector("[data-ranked-view='ranked']");
+  rankedViewButton.hidden = !["NCAAF", "NCAAM", "NCAAW"].includes(state.tab);
   elements.tvChannelFilters.hidden = state.tab === "Golf" || (state.day !== "today" && !state.calendarDate);
   elements.sectionKicker.textContent = formatCentralDateTime();
 
@@ -3001,6 +3058,9 @@ async function loadScores() {
       if (!isRankedGame(games[index])) games.splice(index, 1);
     }
   }
+  for (let index = games.length - 1; index >= 0; index -= 1) {
+    if (!matchesGameStatusFilters(games[index].event)) games.splice(index, 1);
+  }
   const isTVChannelFiltered = state.tvChannels.size !== TV_CHANNEL_KEYS.size;
   if ((state.day === "today" || state.calendarDate) && isTVChannelFiltered) {
     for (let index = games.length - 1; index >= 0; index -= 1) {
@@ -3053,8 +3113,17 @@ async function loadScores() {
   } else if (errors.length === selectedTabs.length) {
     elements.scoreList.innerHTML = `<div class="error-state">${cleanText(errors.join(" · "))}</div>`;
   } else {
-    const message = state.rankedOnly && ["NCAAF", "NCAAM", "NCAAW"].includes(state.tab)
-      ? "No ranked games are listed for this date."
+    const selectedStatus = getSingleSelectedGameStatusFilter();
+    const emptyMessage = !areAllGameStatusFiltersSelected()
+      ? selectedStatus === "live"
+        ? "No live games are listed for this date."
+        : selectedStatus === "final"
+          ? "No finished games are listed for this date."
+          : selectedStatus === "upcoming"
+            ? "No upcoming games are listed for this date."
+            : "No games match the selected game statuses."
+      : state.rankedOnly && ["NCAAF", "NCAAM", "NCAAW"].includes(state.tab)
+        ? "No ranked games are listed for this date."
       : (state.day === "today" || state.calendarDate) && isTVChannelFiltered
       ? "No games with the selected TV channels are listed for today."
       : state.tab === "My Teams" && state.day === "yesterday"
@@ -3062,7 +3131,7 @@ async function loadScores() {
       : state.tab === "My Teams"
         ? "No games for your teams on this date. Check another day or league."
       : "There are no games scheduled for this league on this date.";
-    elements.scoreList.innerHTML = `<div class="empty-state"><strong>No games on the board</strong><p>${cleanText(message)}</p></div>`;
+    elements.scoreList.innerHTML = `<div class="empty-state"><strong>No games on the board</strong><p>${cleanText(emptyMessage)}</p></div>`;
     if (errors.length) elements.scoreList.insertAdjacentHTML("beforeend", `<div class="stats-error">${cleanText(errors.join(" · "))}</div>`);
   }
 }
@@ -5102,9 +5171,18 @@ document.querySelectorAll(".golf-tour-filter").forEach((button) => {
 
 document.querySelectorAll(".ranked-view-switch button").forEach((button) => {
   button.addEventListener("click", () => {
-    state.rankedOnly = !state.rankedOnly;
-    button.classList.toggle("selected", state.rankedOnly);
-    button.setAttribute("aria-pressed", String(state.rankedOnly));
+    const isRankedFilter = button.hasAttribute("data-ranked-view");
+    if (isRankedFilter) state.rankedOnly = !state.rankedOnly;
+    else if (button.dataset.gameFilter === "live") state.liveOnly = !state.liveOnly;
+    else if (button.dataset.gameFilter === "final") state.finalOnly = !state.finalOnly;
+    else state.upcomingOnly = !state.upcomingOnly;
+    const filterEnabled = isRankedFilter
+      ? state.rankedOnly
+      : button.dataset.gameFilter === "live"
+        ? state.liveOnly
+        : button.dataset.gameFilter === "final" ? state.finalOnly : state.upcomingOnly;
+    button.classList.toggle("selected", filterEnabled);
+    button.setAttribute("aria-pressed", String(filterEnabled));
     loadScores();
   });
 });

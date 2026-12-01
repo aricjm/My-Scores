@@ -22,8 +22,11 @@
             <p class="eyebrow" id="section-kicker">Aric Myers</p>
             <h2 id="section-title">My Teams</h2>
           </div>
-          <div class="ranked-view-switch" id="ranked-view-switch" role="group" aria-label="Filter ranked games" hidden>
-            <button type="button" data-ranked-view="ranked" aria-pressed="false">Ranked only</button>
+          <div class="ranked-view-switch" id="ranked-view-switch" role="group" aria-label="Scoreboard filters" hidden>
+            <button type="button" data-ranked-view="ranked" aria-pressed="false">Ranked</button>
+            <button type="button" class="selected" data-game-filter="live" aria-pressed="true">Live</button>
+            <button type="button" class="selected" data-game-filter="final" aria-pressed="true">Final</button>
+            <button type="button" class="selected" data-game-filter="upcoming" aria-pressed="true">Upcoming</button>
           </div>
         </div>
 
